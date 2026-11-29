@@ -909,11 +909,29 @@ export const catalogRoutes: FastifyPluginAsync = async (app) => {
       .type('application/epub+zip').send(file);
   });
 
-  app.post<{ Params: { id: string } }>('/api/catalog/books/:id/view', async (req, reply) => {
-    const project = await prisma.project.findUnique({ where: { id: req.params.id }, select: { settings: true } });
-    if (!metaPublished(project?.settings)) return reply.status(404).send({ error: 'Книга не опубликована' });
-    await prisma.bookView.create({ data: { projectId: req.params.id } });
-    return reply.status(201).send({ ok: true });
+  app.post<{ Params: { id: string }; Querystring: { include?: string } }>('/api/catalog/books/:id/view', async (req, reply) => {
+    const projectId = req.params.id;
+    const includeViews = req.query.include === 'views';
+    const project = await prisma.project.findUnique({ where: { id: projectId }, select: { settings: true, ownerId: true } });
+    if (!project || !metaPublished(project.settings)) return reply.status(404).send({ error: 'Книга не опубликована' });
+    if (includeViews && req.user) {
+      const blocked = await viewerBlocks(req.user.id);
+      if (blocked.books.has(projectId) || blocked.people.has(project.ownerId)) {
+        return reply.status(404).send({ error: 'Книга не опубликована' });
+      }
+    }
+    await prisma.bookView.create({ data: { projectId } });
+    if (!includeViews) return reply.status(201).send({ ok: true });
+    let views: number;
+    try {
+      views = await prisma.bookView.count({ where: { projectId } });
+    } catch (err) {
+      const context = { code: 'CATALOG_VIEW_COUNT_READ_FAILED', projectId, requestId: req.id };
+      req.log.error({ err, ...context }, 'Не удалось прочитать счётчик после регистрации просмотра');
+      captureError(err, context);
+      return reply.status(201).send({ ok: true });
+    }
+    return reply.status(201).send({ ok: true, views });
   });
 
   app.post<{ Params: { id: string } }>('/api/catalog/books/:id/like', async (req) => {
