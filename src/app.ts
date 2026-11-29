@@ -17,6 +17,7 @@ import { healthRoutes } from './routes/health.js';
 import { meRoutes } from './routes/me.js';
 import { accountRoutes } from './routes/account.js';
 import { integrationRoutes } from './routes/integrations.js';
+import { bookSettingsRoutes } from './routes/bookSettings.js';
 import { projectRoutes } from './routes/projects.js';
 import { characterRoutes } from './routes/characters.js';
 import { itemRoutes } from './routes/items.js';
@@ -202,6 +203,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(accountRoutes);
   await app.register(integrationRoutes);
   await app.register(projectRoutes);
+  await app.register(bookSettingsRoutes);
   await app.register(characterRoutes);
   await app.register(itemRoutes);
   await app.register(locationRoutes);

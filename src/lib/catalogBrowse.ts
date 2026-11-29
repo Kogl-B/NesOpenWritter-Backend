@@ -13,7 +13,13 @@ export interface CatalogVisibility {
 const DAY = 86_400_000;
 const PAGE_SIZE = 48;
 const GENRE_NAMES = JSON.stringify(Object.fromEntries(flattenGenres().map(({ id, name }) => [id, name])));
-const visible = Prisma.sql`COALESCE(p.settings #>> '{catalog,published}', '') = 'true'`;
+export function visibleBookSql(userId: string | null) {
+  return Prisma.sql`(
+    (${Boolean(userId)} AND p.settings #>> '{catalog,visibility}' = 'members')
+    OR (COALESCE(p.settings #>> '{catalog,published}', '') = 'true'
+      AND COALESCE(p.settings #>> '{catalog,visibility}', '') NOT IN ('private', 'members'))
+  )`;
+}
 
 function and(conditions: Prisma.Sql[]) {
   return conditions.length ? Prisma.sql`AND ${Prisma.join(conditions, ' AND ')}` : Prisma.empty;
@@ -128,7 +134,7 @@ function visibleBooks(scope: CatalogVisibility) {
            p."createdAt", p."updatedAt"
     FROM projects p JOIN users u ON u.id = p."ownerId"
     LEFT JOIN blog_profiles bp ON bp."authorId" = u.id
-    WHERE ${visible} AND NOT (p.id = ANY(${scope.excludedBooks}::text[]))
+    WHERE ${visibleBookSql(scope.userId)} AND NOT (p.id = ANY(${scope.excludedBooks}::text[]))
       AND NOT (p."ownerId" = ANY(${scope.excludedAuthors}::text[]))
   `;
 }

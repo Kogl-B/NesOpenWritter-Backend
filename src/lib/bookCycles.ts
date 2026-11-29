@@ -19,13 +19,14 @@ export function cycleSettings(catalog: Record<string, unknown>) {
 type CycleBook = ReturnType<typeof cycleSettings> & {
   id: string;
   cycle: string;
+  cycleId?: string;
   createdAt: string;
   authorId: string;
 };
 
 export function inCycleOrder<T extends CycleBook>(books: T[]): T[] {
   return [...books].sort((a, b) => (
-    a.cycleBranch.localeCompare(b.cycleBranch, 'ru')
+    (a.cycleId && a.cycleId === b.cycleId ? 0 : a.cycleBranch.localeCompare(b.cycleBranch, 'ru'))
     || (a.cycleOrder ?? 10000) - (b.cycleOrder ?? 10000)
     || a.createdAt.localeCompare(b.createdAt)
     || a.id.localeCompare(b.id)
@@ -35,8 +36,8 @@ export function inCycleOrder<T extends CycleBook>(books: T[]): T[] {
 export function bookCycle<T extends CycleBook>(book: T, visible: T[]) {
   const name = book.cycle.trim();
   if (!name) return null;
-  const books = inCycleOrder(visible.filter(item => item.authorId === book.authorId && item.cycle.trim() === name));
-  const branch = books.filter(item => item.cycleBranch === book.cycleBranch);
+  const books = inCycleOrder(visible.filter(item => item.authorId === book.authorId && (book.cycleId ? item.cycleId === book.cycleId : !item.cycleId && item.cycle.trim() === name)));
+  const branch = book.cycleId ? books : books.filter(item => item.cycleBranch === book.cycleBranch);
   const index = branch.findIndex(item => item.id === book.id);
   return {
     name,

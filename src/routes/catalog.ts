@@ -18,7 +18,8 @@ import { homeCatalog, searchAuthors, searchCatalog, suggestBookIds, topCatalog, 
 import { viewerBlocks } from '../lib/viewerBlocks.js';
 import { bookCycle, cycleSettings, inCycleOrder } from '../lib/bookCycles.js';
 import { positionSchema, recentReadingPositions, saveReadingPosition } from '../lib/readingPositions.js';
-import { readerAccessOf } from '../lib/readerAccess.js';
+import { bookForms, bookSettingsRecord, bookVisibility, canReadBook, readBookRules } from '../lib/bookSettings.js';
+import { visibleBookSql } from '../lib/catalogBrowse.js';
 import { cachedReaderPages, pageHeight, PAGE_WIDTH, readerPages, renderReaderPage } from '../lib/protectedReader.js';
 import { generateEpub } from '../lib/exporters.js';
 import { chapterBlocks } from '../lib/publish/text.js';
@@ -54,6 +55,7 @@ export interface BookCard {
   tags: string[];
   status: 'writing' | 'complete' | 'frozen';
   cycle: string;
+  cycleId?: string;
   cycleOrder: number | null;
   cycleBranch: string;
   cycleEntry: boolean;
@@ -77,20 +79,28 @@ export interface BookCard {
   structure: 'chapters' | 'chapters-scenes';
   protectCopy: boolean;
   allowDownload: boolean;
+  commentsEnabled: boolean;
+  form: typeof bookForms[number] | null;
+  coauthors: string[];
+  adult: boolean;
   offer?: BookOffer;
 }
 
 function metaOf(settings: unknown) {
   const root = settings && typeof settings === 'object' ? (settings as Record<string, unknown>) : {};
   const catalog = root.catalog && typeof root.catalog === 'object' ? (root.catalog as Record<string, unknown>) : {};
-  const genres = Array.isArray(catalog.genres) ? catalog.genres.filter((x): x is string => typeof x === 'string') : [];
+  const genres = Array.isArray(catalog.genres) ? catalog.genres.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())) : [];
   const tags = Array.isArray(catalog.tags) ? catalog.tags.filter((x): x is string => typeof x === 'string') : [];
   const status = catalog.status === 'complete' || catalog.status === 'frozen' ? catalog.status : 'writing';
   return {
     genres,
     tags,
+    form: bookForms.find(form => form === catalog.form) ?? null,
+    adult: catalog.adult === true,
+    coauthors: Array.isArray(catalog.coauthors) ? catalog.coauthors.filter((name): name is string => typeof name === 'string' && Boolean(name.trim())).slice(0, 2) : [],
     status: status as BookCard['status'],
     cycle: typeof catalog.cycle === 'string' ? catalog.cycle : '',
+    cycleId: typeof catalog.cycleId === 'string' ? catalog.cycleId : undefined,
     ...cycleSettings(catalog),
     authorNote: typeof catalog.authorNote === 'string' ? catalog.authorNote : '',
     cover: coverHref(root.cover),
@@ -98,7 +108,7 @@ function metaOf(settings: unknown) {
   };
 }
 
-async function loadBooks(userId: string | null, selectedIds?: string[], ownerId?: string): Promise<BookCard[]> {
+async function loadBooks(userId: string | null, selectedIds?: string[], ownerId?: string, visibilityId = userId): Promise<BookCard[]> {
   if (selectedIds?.length === 0) return [];
   const scope = selectedIds ? Prisma.sql`AND p.id = ANY(${selectedIds}::text[])` : Prisma.empty;
   const owner = ownerId ? Prisma.sql`AND p."ownerId" = ${ownerId}` : Prisma.empty;
@@ -112,7 +122,7 @@ async function loadBooks(userId: string | null, selectedIds?: string[], ownerId?
     JOIN users u ON u.id = p."ownerId"
     LEFT JOIN chapters c ON c."projectId" = p.id
       AND COALESCE(c.metadata->>'public', '') <> 'false'
-    WHERE COALESCE(p.settings #>> '{catalog,published}', '') = 'true' ${scope} ${owner}
+    WHERE ${visibleBookSql(visibilityId)} ${scope} ${owner}
     GROUP BY p.id, u.name
   `;
   if (rows.length === 0) return [];
@@ -150,10 +160,14 @@ async function loadBooks(userId: string | null, selectedIds?: string[], ownerId?
       authorId: row.ownerId,
       authorName: row.authorName?.trim() || 'Автор',
       genres: meta.genres,
+      form: meta.form,
+      adult: meta.adult,
+      coauthors: meta.coauthors,
       genreNames: meta.genres.map(genreName),
       tags: meta.tags,
       status: meta.status,
       cycle: meta.cycle,
+      cycleId: meta.cycleId,
       cycleOrder: meta.cycleOrder,
       cycleBranch: meta.cycleBranch,
       cycleEntry: meta.cycleEntry,
@@ -175,7 +189,7 @@ async function loadBooks(userId: string | null, selectedIds?: string[], ownerId?
       subscribed: subscribed.has(row.id),
       cover: meta.cover,
       structure: meta.structure,
-      ...readerAccessOf(row.settings),
+      ...readBookRules(row.settings, visibilityId),
       ...(offer && { offer }),
     };
   });
@@ -264,7 +278,7 @@ async function publicReading(req: FastifyRequest, reply: FastifyReply, id: strin
     await denyGeo(reply);
     return null;
   }
-  return { project, geo, access: readerAccessOf(project.settings) };
+  return { project, geo, access: readBookRules(project.settings, req.user?.id) };
 }
 
 function readerFailure(req: FastifyRequest, reply: FastifyReply, err: unknown, projectId: string, chapterId: string) {
@@ -343,6 +357,22 @@ const chapterContentFields = {
 const readingOrder = [{ orderIndex: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] as const;
 
 export const catalogRoutes: FastifyPluginAsync = async (app) => {
+  app.addHook('preHandler', async (req, reply) => {
+    const route = req.routeOptions.url ?? '';
+    if (!route.startsWith('/api/catalog/books/:id')) return;
+    if (req.method === 'PUT' && (route.endsWith('/offer') || route.endsWith('/reactions/settings'))) return;
+    const { id } = req.params as { id: string };
+    const row = await prisma.project.findUnique({ where: { id }, select: { settings: true } });
+    if (!row) return;
+    const visibility = bookSettingsRecord(bookSettingsRecord(row.settings).catalog).visibility;
+    if ((visibility === 'private' || visibility === 'members') && !canReadBook(row.settings, req.user?.id)) {
+      return reply.code(404).send({ error: 'Книга недоступна.' });
+    }
+    if (req.method === 'POST' && route.endsWith('/comments') && !readBookRules(row.settings).commentsEnabled) {
+      return reply.code(403).send({ error: 'Автор отключил комментарии.' });
+    }
+  });
+
   app.addHook('onRequest', async (req, reply) => {
     reply.header('X-Robots-Tag', ROBOTS_TAG);
     if (blockedAutomation(req.headers['user-agent'])) return reply.status(403).send({ error: 'Автоматизированный доступ запрещён.' });
@@ -380,7 +410,7 @@ export const catalogRoutes: FastifyPluginAsync = async (app) => {
       }),
     ]);
     const keepBook = (book: BookCard) => !bookBlocked(geo.index, geo.country, book.id);
-    const mine = (await loadBooks(author.id, libraryRows.map(row => row.projectId))).filter(keepBook);
+    const mine = (await loadBooks(author.id, libraryRows.map(row => row.projectId), undefined, viewerId)).filter(keepBook);
     const books = authoredRaw.filter(keepBook);
     const ids = new Set(books.map((book) => book.id));
     const blocks = await viewerBlocks(viewerId);
@@ -1089,13 +1119,13 @@ function cyclesOf(books: BookCard[]): Array<{ name: string; books: BookCard[] }>
   for (const book of books) {
     const name = book.cycle.trim();
     if (!name) continue;
-    const list = groups.get(name) ?? [];
+    const key = book.cycleId || name;
+    const list = groups.get(key) ?? [];
     list.push(book);
-    groups.set(name, list);
+    groups.set(key, list);
   }
-  return [...groups.entries()]
-    .sort((a, b) => a[0].localeCompare(b[0], 'ru'))
-    .map(([name, list]) => ({ name, books: inCycleOrder(list) }));
+  return [...groups.values()].map(list => ({ name: list[0]!.cycle.trim(), books: inCycleOrder(list) }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
 }
 
 async function hideBooks(req: FastifyRequest, books: BookCard[]): Promise<BookCard[]> {
@@ -1145,9 +1175,7 @@ async function homeWidgets(req: FastifyRequest, books: BookCard[]) {
 }
 
 function metaPublished(settings: unknown): boolean {
-  if (!settings || typeof settings !== 'object') return false;
-  const catalog = (settings as { catalog?: { published?: unknown } }).catalog;
-  return catalog?.published === true;
+  return bookVisibility(settings) !== 'private';
 }
 
 async function bookDigest(projectId: string, actorId: string, bucket: 'likes' | 'reading', on: boolean) {
