@@ -1,3 +1,4 @@
+import { projectTransaction } from '../lib/projectTransaction.js';
 import { settingsRecord, splitBookSettings, universeProjectId } from '../lib/universe.js';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
@@ -205,7 +206,7 @@ export const projectRoutes: FastifyPluginAsync = async (app) => {
     if (!role || role === 'viewer') return reply.status(404).send({ error: 'Заметки недоступны' });
     const input = z.union([z.object({ done: z.boolean() }).strict(), worldNoteInput]).parse(req.body);
     if ('id' in input && input.id !== noteId) return reply.status(400).send({ error: 'Неверный номер заметки' });
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await projectTransaction(async (tx) => {
       const [row] = await tx.$queryRaw<Array<{ notes: unknown }>>`
         SELECT settings->'worldInbox' AS notes FROM projects WHERE id = ${id} FOR UPDATE
       `;
@@ -253,7 +254,7 @@ export const projectRoutes: FastifyPluginAsync = async (app) => {
     const role = await getProjectAccess(id, userId);
     if (!role || role === 'viewer') return reply.status(404).send({ error: 'Факты недоступны' });
     const input = factInput.parse(req.body);
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await projectTransaction(async (tx) => {
       const [row] = await tx.$queryRaw<Array<{ facts: unknown; tables: unknown }>>`
         SELECT settings->'worldFacts' AS facts, settings->'worldTables' AS tables FROM projects WHERE id = ${id} FOR UPDATE
       `;
@@ -324,7 +325,7 @@ export const projectRoutes: FastifyPluginAsync = async (app) => {
       const id = req.params.id;
       const userId = req.user!.id;
       const changes = worldTableChanges.parse(req.body);
-      const result = await prisma.$transaction(async (tx) => {
+      const result = await projectTransaction(async (tx) => {
         const [row] = await tx.$queryRaw<Array<{ tables: unknown }>>`
           SELECT settings->'worldTables' AS tables FROM projects
           WHERE id = ${id} AND "ownerId" = ${userId} FOR UPDATE
@@ -391,7 +392,7 @@ export const projectRoutes: FastifyPluginAsync = async (app) => {
       const value = input.settings?.catalog;
       const catalog = value && typeof value === 'object' && !Array.isArray(value)
         ? catalogCyclePatch.parse(value) : undefined;
-      const locked = await prisma.$transaction(async (tx) => {
+      const locked = await projectTransaction(async (tx) => {
         if (catalog) {
           await tx.$queryRaw`SELECT id FROM users WHERE id = ${req.user!.id} FOR UPDATE`;
         }

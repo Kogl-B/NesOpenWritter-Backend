@@ -33,3 +33,9 @@ export const loggerConfig: FastifyServerOptions['logger'] = {
 export const logger = pino(
   typeof loggerConfig === 'object' && loggerConfig !== null ? loggerConfig : {},
 );
+
+/** Keep provider warnings structured and omit credentials/tokens from variadic details. */
+export function logAuthEvent(level: string, message: string, ..._details: unknown[]): void {
+  const method = level === 'error' ? 'error' : level === 'warn' ? 'warn' : level === 'debug' ? 'debug' : 'info';
+  logger[method]({ source: 'better-auth' }, message);
+}

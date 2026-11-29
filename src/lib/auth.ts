@@ -14,7 +14,7 @@ import {
   sendVerificationEmail,
 } from './email.js';
 import { VERIFIED_IP_HEADER } from './requestNetwork.js';
-import { logger } from './logger.js';
+import { logger, logAuthEvent } from './logger.js';
 
 const isProd = env.NODE_ENV === 'production';
 const recoveryMailFailures = new WeakSet<Request>();
@@ -50,6 +50,7 @@ const socialProviders =
     : undefined;
 
 export const auth = betterAuth({
+  logger: { level: 'warn', log: logAuthEvent },
   database: prismaAdapter(prisma, { provider: 'postgresql' }),
   secret: env.BETTER_AUTH_SECRET,
   baseURL: env.BETTER_AUTH_URL,

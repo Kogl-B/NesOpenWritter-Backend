@@ -1,3 +1,5 @@
+import { assertWalletApiContract } from './lib/apiContracts.js';
+import { metricRoute } from './lib/metricRoute.js';
 import { isUniverseSection, universeProjectId } from './lib/universe.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
@@ -62,7 +64,6 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   const app = Fastify({
     logger: loggerConfig,
-    disableRequestLogging: false,
   });
 
   if (env.NODE_ENV === 'production' && process.env.RAILWAY_PUBLIC_DOMAIN && !env.GEO_EDGE_TOKEN) {
@@ -99,7 +100,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     const dbStats = metricsId ? getDbStats(metricsId) : { queries: 0, timeMs: 0 };
 
     recordRequest({
-      route: req.routeOptions?.url ?? req.url.split('?')[0] ?? 'unknown',
+      route: metricRoute(req.routeOptions?.url, req.url),
       method: req.method,
       statusCode: reply.statusCode,
       durationMs,
@@ -131,7 +132,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(cookie, { secret: env.BETTER_AUTH_SECRET });
   await app.register(sensible);
 
-  app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
+  app.setErrorHandler((err: Error & { statusCode?: number; incidentCode?: string }, req, reply) => {
     if (err instanceof ZodError) {
       return reply.status(400).send({
         error: 'ValidationError',
@@ -144,8 +145,10 @@ export async function buildApp(): Promise<FastifyInstance> {
     if (err.statusCode && err.statusCode < 500) {
       return reply.status(err.statusCode).send({ error: err.message });
     }
-    app.log.error({ err }, 'unhandled error');
-    captureError(err);
+    const context = { code: err.incidentCode ?? 'UNHANDLED_API_ERROR', route: req.routeOptions?.url ?? '[unmatched]', method: req.method, requestId: req.id };
+    if (err.incidentCode) req.log.fatal({ ...context, err }, 'critical API error');
+    else req.log.error({ ...context, err }, 'unhandled error');
+    captureError(err, context);
     return reply.status(500).send({ error: 'Internal Server Error' });
   });
 
@@ -239,6 +242,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(blogRoutes);
   await app.register(publishRoutes);
   await app.register(notificationRoutes);
+
+  app.addHook('onReady', async () => assertWalletApiContract(app));
 
   return app;
 }

@@ -255,6 +255,21 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
     return { kind: input.kind, page, pageSize: BLACKLIST_PAGE, total: found.total, items: found.items };
   });
 
+  app.get('/api/me/wallet/balances', async (req) => {
+    app.requireAuth(req);
+    const wallet = await prisma.user.findUniqueOrThrow({ where: { id: req.user!.id }, select: walletSelect });
+    return { balances: currencyBalances(wallet) };
+  });
+
+  app.get('/api/me/wallet/quote', async (req, reply) => {
+    app.requireAuth(req);
+    const { from, to, amountCents } = quoteSchema.parse(req.query);
+    if (from === to) return reply.status(400).send({ error: 'Выберите разные валюты.' });
+    const quote = await walletQuote(from, to, amountCents);
+    if (!quote) return reply.status(503).send({ error: 'Курс конвертации сейчас недоступен. Попробуйте позже.' });
+    return { quote };
+  });
+
   app.post('/api/me/wallet/transfer', async (req, reply) => {
     app.requireAuth(req);
     const input = transferSchema.parse(req.body);

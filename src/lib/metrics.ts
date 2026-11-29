@@ -1,3 +1,5 @@
+import { logger } from './logger.js';
+
 /**
  * Сбор метрик производительности бэкенда:
  * — Время каждого HTTP-запроса (по route + method)
@@ -29,6 +31,7 @@ export interface RouteStats {
   maxMs: number;
   p50Ms: number;
   p95Ms: number;
+  windowCount?: number;
   errorCount: number;
   dbQueries: number;
   dbTimeMs: number;
@@ -70,7 +73,8 @@ const MAX_ROUTES = 200;
 // Кольцевой буфер длительностей на маршрут: p50/p95 считаются по последним
 // окнам, а не по всей истории с.reset — иначе после reset проценты пустые,
 // а без reset avg маскирует хвост (R11: p95-хвост был невидим в avg).
-const routeDurations = new Map<string, number[]>();
+const routeDurations = new Map<string, Array<{ durationMs: number; timestamp: number }>>();
+const METRIC_WINDOW_MS = 5 * 60_000;
 const MAX_DURATIONS = 128;
 
 let totalRequests = 0;
@@ -124,8 +128,7 @@ export interface DegradationAlert {
 }
 const P95_ALERT_MS = 500;
 const P95_ALERT_MIN_COUNT = 10;
-const lastAlerts: DegradationAlert[] = [];
-const MAX_ALERTS = 50;
+const activeAlerts = new Map<string, DegradationAlert>();
 
 function percentile(durations: number[], q: number): number {
   if (durations.length === 0) return 0;
@@ -133,18 +136,27 @@ function percentile(durations: number[], q: number): number {
   return sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 0;
 }
 
+function liveDurations(key: string, now = Date.now()): number[] {
+  const samples = (routeDurations.get(key) ?? []).filter(sample => now - sample.timestamp < METRIC_WINDOW_MS);
+  routeDurations.set(key, samples);
+  return samples.map(sample => sample.durationMs);
+}
+
 function scanForDegradation(): void {
-  for (const [key, durations] of routeDurations) {
-    if (durations.length < P95_ALERT_MIN_COUNT) continue;
+  const now = Date.now();
+  for (const key of routeDurations.keys()) {
+    const durations = liveDurations(key, now);
     const [method, route] = key.split(' ') as [string, string];
-    if (route.startsWith('/api/admin/')) continue;
     const p95 = percentile(durations, 0.95);
-    if (p95 > P95_ALERT_MS) {
-      const alert: DegradationAlert = { route, method, p95Ms: Math.round(p95), count: durations.length, at: Date.now() };
-      lastAlerts.push(alert);
-      if (lastAlerts.length > MAX_ALERTS) lastAlerts.shift();
-      // stderr процесса: попадает в лог бэка рядом с pino-строками
-      console.warn(`[metrics-degradation] ${method} ${route} p95=${alert.p95Ms}ms over ${alert.count} samples`);
+    const degraded = !route.startsWith('/api/admin/') && durations.length >= P95_ALERT_MIN_COUNT && p95 > P95_ALERT_MS;
+    const previous = activeAlerts.get(key);
+    if (degraded) {
+      const alert: DegradationAlert = { route, method, p95Ms: Math.round(p95), count: durations.length, at: previous?.at ?? now };
+      activeAlerts.set(key, alert);
+      if (!previous) logger.warn({ code: 'METRICS_LATENCY_DEGRADED', ...alert, thresholdMs: P95_ALERT_MS, windowMs: METRIC_WINDOW_MS }, 'Высокое время ответа API');
+    } else if (previous) {
+      activeAlerts.delete(key);
+      logger.info({ code: durations.length < P95_ALERT_MIN_COUNT ? 'METRICS_LATENCY_EXPIRED' : 'METRICS_LATENCY_RECOVERED', route, method, samples: durations.length }, 'Алерт времени ответа закрыт');
     }
   }
 }
@@ -158,7 +170,8 @@ setInterval(() => {
 }, 30_000).unref();
 
 export function getDegradationAlerts(): DegradationAlert[] {
-  return lastAlerts.slice(-10);
+  scanForDegradation();
+  return [...activeAlerts.values()].sort((a, b) => b.at - a.at).slice(0, 10);
 }
 
 export function recordRequest(metric: RequestMetric): void {
@@ -207,10 +220,10 @@ export function recordRequest(metric: RequestMetric): void {
 
   const durations = routeDurations.get(key);
   if (durations) {
-    durations.push(metric.durationMs);
+    durations.push({ durationMs: metric.durationMs, timestamp: metric.timestamp });
     if (durations.length > MAX_DURATIONS) durations.shift();
   } else {
-    routeDurations.set(key, [metric.durationMs]);
+    routeDurations.set(key, [{ durationMs: metric.durationMs, timestamp: metric.timestamp }]);
   }
 
   // Recent requests ring buffer
@@ -225,7 +238,7 @@ export function getMetrics(): MetricsSnapshot {
   // Sort routes by total time (descending) — top resource consumers
   const allRoutes = [...routeMap.values()].sort((a, b) => b.totalMs - a.totalMs);
   const topRoutes = allRoutes.slice(0, 20).map((r) => {
-    const durations = (routeDurations.get(`${r.method} ${r.route}`) ?? []).slice().sort((a, b) => a - b);
+    const durations = liveDurations(`${r.method} ${r.route}`).sort((a, b) => a - b);
     const pick = (q: number) => {
       if (durations.length === 0) return 0;
       const idx = Math.min(durations.length - 1, Math.floor(q * durations.length));
@@ -234,6 +247,7 @@ export function getMetrics(): MetricsSnapshot {
     return {
       ...r,
       avgMs: Math.round(r.avgMs * 100) / 100,
+      windowCount: durations.length,
       p50Ms: pick(0.5),
       p95Ms: pick(0.95),
     };
@@ -291,7 +305,7 @@ export function resetMetrics(): void {
   routeMap.clear();
   routeDurations.clear();
   recentRequests.length = 0;
-  lastAlerts.length = 0;
+  activeAlerts.clear();
   totalRequests = 0;
   totalErrors = 0;
   totalResponseMs = 0;

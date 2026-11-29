@@ -1,3 +1,4 @@
+import { logger } from '../logger.js';
 import { env } from '../env.js';
 import { prisma } from '../prisma.js';
 import { sealSecret, secretHint } from '../ai/secret.js';
@@ -31,6 +32,8 @@ interface LinkedAccount {
 }
 
 let cachedMe: BotMe | null = null;
+let statusRetryAt = 0;
+let statusLoading: Promise<BotMe | null> | null = null;
 let pollController: AbortController | null = null;
 
 function metaOf(meta: unknown): Record<string, unknown> {
@@ -203,25 +206,37 @@ export async function checkTelegramChannel(userId: string): Promise<string> {
   return `Канал «${state.title}» доступен`;
 }
 
+async function statusBot(): Promise<BotMe | null> {
+  if (Date.now() < statusRetryAt) return null;
+  if (statusLoading) return statusLoading;
+  statusLoading = telegramMe().then(bot => { statusRetryAt = 0; return bot; }).catch(() => {
+    statusRetryAt = Date.now() + 30_000;
+    logger.warn({ code: 'TELEGRAM_STATUS_UNAVAILABLE', source: 'telegramBotClient.ts' }, 'Проверка подключения Telegram временно недоступна');
+    return null;
+  });
+  try { return await statusLoading; } finally { statusLoading = null; }
+}
+
 export async function telegramStatus(userId: string): Promise<{
   configured: boolean;
+  available: boolean;
+  error?: string;
   username: string;
   linked: boolean;
   chatId: string;
   chatTitle: string;
 }> {
-  if (!env.TELEGRAM_BOT_TOKEN) {
-    return { configured: false, username: '', linked: false, chatId: '', chatTitle: '' };
-  }
-  const bot = await telegramMe();
-  const row = await prisma.publishAccount.findUnique({
-    where: { userId_platform: { userId, platform: 'telegram' } },
-    select: { meta: true },
-  });
+  if (!env.TELEGRAM_BOT_TOKEN) return { configured: false, available: false, username: '', linked: false, chatId: '', chatTitle: '' };
+  const [bot, row] = await Promise.all([
+    statusBot(),
+    prisma.publishAccount.findUnique({ where: { userId_platform: { userId, platform: 'telegram' } }, select: { meta: true } }),
+  ]);
   const meta = metaOf(row?.meta);
   return {
     configured: true,
-    username: bot.username,
+    available: bot !== null,
+    ...(!bot && { error: 'Telegram временно недоступен. Попробуйте позже.' }),
+    username: bot?.username ?? '',
     linked: meta.via === 'bot' && Boolean(metaText(meta, 'telegramUserId')),
     chatId: metaText(meta, 'chatId'),
     chatTitle: metaText(meta, 'chatTitle'),
