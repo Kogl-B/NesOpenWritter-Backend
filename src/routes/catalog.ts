@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 
 import { prisma } from '../lib/prisma.js';
+import { compactCatalogHome } from '../lib/catalogHomeResponse.js';
 import { GENRES, genreName } from '../lib/genres.js';
 import { readerReportCreateSchema } from '../lib/schemas.js';
 import { scoreChapters } from '../lib/aiMarks.js';
@@ -495,7 +496,7 @@ export const catalogRoutes: FastifyPluginAsync = async (app) => {
     };
   });
 
-  app.get<{ Querystring: { limit?: string; include?: string } }>('/api/catalog/home', { config: { rateLimit: { max: 90 } } }, async (req, reply) => {
+  app.get<{ Querystring: { limit?: string; include?: string; format?: string } }>('/api/catalog/home', { config: { rateLimit: { max: 90 } } }, async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const scope = await catalogVisibility(req);
     const requested = Number(req.query.limit);
@@ -505,12 +506,13 @@ export const catalogRoutes: FastifyPluginAsync = async (app) => {
       ? await homeWidgets(req, await hideBooks(req, await loadBooks(scope.userId)))
       : undefined;
     const cards = await catalogCards(scope.userId, [recommended, ...Object.values(shelves)].flat());
-    return {
+    const home = {
       recommended: orderedCards(recommended, cards),
       ...(widgets && { widgets }),
       shelves: Object.fromEntries((Object.entries(shelves) as [HomeShelf, string[]][])
         .map(([name, ids]) => [name, orderedCards(ids, cards)])),
     };
+    return req.query.format === 'compact' ? compactCatalogHome(home) : home;
   });
 
   app.get<{ Params: { id: string } }>('/api/catalog/books/:id/offer', async (req, reply) => {
