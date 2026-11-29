@@ -628,6 +628,7 @@ model Character {
   ownedItems Item[] @relation("ItemCurrentOwner")
 
   ledger CharacterLedger[]
+  rpgAllocations RpgPointAllocation[]
 
   @@index([projectId])
   @@map("characters")
@@ -648,6 +649,8 @@ model DictionaryEntry {
 
   user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   project Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  currencies Currency[]
 
   @@index([userId, kind])
   @@index([projectId])
@@ -1068,6 +1071,7 @@ model Calculator {
 
   project Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
   entries CharacterLedger[]
+  rpgAllocations RpgPointAllocation[]
 
   @@unique([projectId, key])
   @@index([projectId])
@@ -1093,6 +1097,19 @@ model CharacterLedger {
   @@index([characterId, calculatorId])
   @@index([chapterId])
   @@map("character_ledger")
+}
+
+model RpgPointAllocation {
+  characterId  String
+  calculatorId String
+  points       Int
+
+  character  Character  @relation(fields: [characterId], references: [id], onDelete: Cascade)
+  calculator Calculator @relation(fields: [calculatorId], references: [id], onDelete: Cascade)
+
+  @@id([characterId, calculatorId])
+  @@index([calculatorId])
+  @@map("rpg_point_allocations")
 }
 
 // v1.2 — Вики проекта
@@ -1124,13 +1141,17 @@ model Currency {
   code         String
   symbol       String?
   exchangeRate Json     @default("{}")
+  factionId    String?
+  factionName  String?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
   project   Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
   resources Resource[]
+  faction   DictionaryEntry? @relation(fields: [factionId], references: [id], onDelete: SetNull)
 
   @@unique([projectId, code])
+  @@index([factionId])
   @@map("currencies")
 }
 
@@ -1143,12 +1164,15 @@ model Resource {
   description String?
   unit        String   @default("unit")
   basePrice   Float?
+  imageUrl    String?
   currencyId  String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   project  Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
   currency Currency? @relation(fields: [currencyId], references: [id], onDelete: SetNull)
+
+  routes TradeRouteResource[]
 
   @@unique([projectId, name])
   @@map("resources")
@@ -1171,7 +1195,20 @@ model TradeRoute {
   fromLocation Location? @relation("tradeFrom", fields: [fromLocationId], references: [id], onDelete: SetNull)
   toLocation   Location? @relation("tradeTo", fields: [toLocationId], references: [id], onDelete: SetNull)
 
+  resources TradeRouteResource[]
+
   @@map("trade_routes")
+}
+
+model TradeRouteResource {
+  routeId    String
+  resourceId String
+  route      TradeRoute @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  resource   Resource   @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+
+  @@id([routeId, resourceId])
+  @@index([resourceId])
+  @@map("trade_route_resources")
 }
 
 // v1.4 — Туман войны (знания персонажа)

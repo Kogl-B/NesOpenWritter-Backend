@@ -1,7 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
-import { assertProjectOwnership } from '../lib/access.js';
+import { assertProjectOwnership, getProjectAccess } from '../lib/access.js';
+import { economyCoinsRoutes, factionNameSelect } from './economyCoins.js';
+
+import { economyCurrencySystemsRoutes } from './economyCurrencySystems.js';
 
 const currencySchema = z.object({
   name: z.string().trim().min(1).max(100),
@@ -10,36 +13,70 @@ const currencySchema = z.object({
   exchangeRate: z.record(z.string(), z.number()).optional(),
 });
 
-const resourceSchema = z.object({
+const resourceFields = z.object({
   name: z.string().trim().min(1).max(200),
   category: z.enum(['mineral', 'food', 'magic', 'technology', 'material', 'other']),
-  rarity: z.enum(['common', 'uncommon', 'rare', 'legendary']).default('common'),
+  rarity: z.enum(['common', 'uncommon', 'rare', 'legendary']),
   description: z.string().max(2000).optional().nullable(),
-  unit: z.string().max(20).default('unit'),
+  unit: z.string().max(20),
   basePrice: z.number().positive().optional().nullable(),
   currencyId: z.string().optional().nullable(),
+  imageUrl: z.string().trim().max(2048)
+    .refine((href) => /^https?:\/\/[^\s]+$|^\/(?!\/)[^\s\\]+$/.test(href), 'Некорректный адрес изображения')
+    .optional().nullable(),
+});
+const resourceSchema = resourceFields.extend({
+  rarity: resourceFields.shape.rarity.default('common'),
+  unit: resourceFields.shape.unit.default('unit'),
 });
 
-const tradeRouteSchema = z.object({
+const tradeRouteFields = z.object({
   name: z.string().trim().min(1).max(200),
   fromLocationId: z.string().optional().nullable(),
   toLocationId: z.string().optional().nullable(),
   distanceKm: z.number().positive().optional().nullable(),
   travelDays: z.number().int().positive().optional().nullable(),
-  danger: z.enum(['low', 'medium', 'high', 'extreme']).default('low'),
+  danger: z.enum(['low', 'medium', 'high', 'extreme']),
   description: z.string().max(2000).optional().nullable(),
-}).refine(
-  (data) =>
-    !data.fromLocationId ||
-    !data.toLocationId ||
-    data.fromLocationId !== data.toLocationId,
-  { message: 'Откуда и куда должны различаться' },
-);
+  resourceIds: z.array(z.string().min(1)).max(1000).optional(),
+});
+
+const routeDetails = {
+  fromLocation: { select: { id: true, name: true } },
+  toLocation: { select: { id: true, name: true } },
+  resources: {
+    select: { resource: { select: { id: true, name: true } } },
+    orderBy: { resource: { name: 'asc' } },
+  },
+} as const;
+
+const eventDetails = { select: { id: true, name: true, at: true, projectId: true } } as const;
+const chapterDetails = { id: true, projectId: true, title: true, event: eventDetails } as const;
+
+async function resourcesInProject(projectId: string, ids: string[]) {
+  return !ids.length || await prisma.resource.count({ where: { projectId, id: { in: ids } } }) === ids.length;
+}
+
+async function locationsInProject(projectId: string, ids: Array<string | null | undefined>) {
+  const locationIds = [...new Set(ids.filter((id): id is string => id != null))];
+  return !locationIds.length || await prisma.location.count({ where: { projectId, id: { in: locationIds } } }) === locationIds.length;
+}
 
 /**
  * v1.3 — Экономика: валюты, ресурсы, торговые пути.
  */
 export async function economyRoutes(app: FastifyInstance) {
+  app.addHook('preHandler', async (req, reply) => {
+    if (req.method === 'GET') return;
+    const { projectId } = req.params as { projectId: string };
+    app.requireAuth(req);
+    if (await getProjectAccess(projectId, req.user!.id) === 'viewer') {
+      return reply.status(403).send({ error: 'Недостаточно прав' });
+    }
+  });
+  economyCoinsRoutes(app);
+  economyCurrencySystemsRoutes(app);
+
   // === Currencies ===
   app.get<{ Params: { projectId: string } }>(
     '/api/projects/:projectId/economy/currencies',
@@ -50,7 +87,7 @@ export async function economyRoutes(app: FastifyInstance) {
       }
       const currencies = await prisma.currency.findMany({
         where: { projectId: req.params.projectId },
-        include: { _count: { select: { resources: true } } },
+        include: { ...factionNameSelect, _count: { select: { resources: true } } },
       });
       return { currencies };
     },
@@ -97,7 +134,7 @@ export async function economyRoutes(app: FastifyInstance) {
       if (result.count === 0) return reply.status(404).send({ error: 'Валюта не найдена' });
       const currency = await prisma.currency.findFirst({
         where: { id: req.params.currencyId, projectId: req.params.projectId },
-        include: { _count: { select: { resources: true } } },
+        include: { ...factionNameSelect, _count: { select: { resources: true } } },
       });
       return { currency };
     },
@@ -128,7 +165,7 @@ export async function economyRoutes(app: FastifyInstance) {
       }
       const resources = await prisma.resource.findMany({
         where: { projectId: req.params.projectId },
-        include: { currency: { select: { id: true, code: true, symbol: true } } },
+        include: { currency: { select: { id: true, code: true, symbol: true, name: true } } },
         orderBy: [{ category: 'asc' }, { name: 'asc' }],
       });
       return { resources };
@@ -143,11 +180,14 @@ export async function economyRoutes(app: FastifyInstance) {
         return reply.status(404).send({ error: 'Project not found' });
       }
       const input = resourceSchema.parse(req.body);
+      if (input.currencyId && !await prisma.currency.count({ where: { id: input.currencyId, projectId: req.params.projectId } })) {
+        return reply.status(400).send({ error: 'Валюта не найдена' });
+      }
       let resource;
       try {
         resource = await prisma.resource.create({
           data: { ...input, projectId: req.params.projectId },
-          include: { currency: { select: { id: true, code: true, symbol: true } } },
+          include: { currency: { select: { id: true, code: true, symbol: true, name: true } } },
         });
       } catch (err) {
         if ((err as { code?: string }).code === 'P2002') {
@@ -166,15 +206,7 @@ export async function economyRoutes(app: FastifyInstance) {
       if (!(await assertProjectOwnership(req.params.projectId, req.user!.id))) {
         return reply.status(404).send({ error: 'Project not found' });
       }
-      const input = z.object({
-        name: z.string().trim().min(1).max(200).optional(),
-        category: z.enum(['mineral', 'food', 'magic', 'technology', 'material', 'other']).optional(),
-        rarity: z.enum(['common', 'uncommon', 'rare', 'legendary']).optional(),
-        description: z.string().max(2000).nullable().optional(),
-        unit: z.string().max(20).optional(),
-        basePrice: z.number().positive().nullable().optional(),
-        currencyId: z.string().nullable().optional(),
-      }).parse(req.body);
+      const input = resourceFields.partial().parse(req.body);
       if (Object.keys(input).length === 0) {
         return reply.status(400).send({ error: 'Нечего сохранять' });
       }
@@ -193,7 +225,7 @@ export async function economyRoutes(app: FastifyInstance) {
         if (result.count === 0) return reply.status(404).send({ error: 'Ресурс не найден' });
         resource = await prisma.resource.findFirst({
           where: { id: req.params.resourceId, projectId: req.params.projectId },
-          include: { currency: { select: { id: true, code: true, symbol: true } } },
+          include: { currency: { select: { id: true, code: true, symbol: true, name: true } } },
         });
       } catch (err) {
         if ((err as { code?: string }).code === 'P2002') {
@@ -236,10 +268,7 @@ export async function economyRoutes(app: FastifyInstance) {
             { OR: [{ toLocationId: null }, { toLocation: { projectId: req.params.projectId } }] },
           ],
         },
-        include: {
-          fromLocation: { select: { id: true, name: true } },
-          toLocation: { select: { id: true, name: true } },
-        },
+        include: routeDetails,
       });
       return { tradeRoutes: routes };
     },
@@ -252,19 +281,21 @@ export async function economyRoutes(app: FastifyInstance) {
       if (!(await assertProjectOwnership(req.params.projectId, req.user!.id))) {
         return reply.status(404).send({ error: 'Project not found' });
       }
-      const input = tradeRouteSchema.parse(req.body);
-      const locationIds = [...new Set([input.fromLocationId, input.toLocationId].filter((id): id is string => id != null))];
-      if (locationIds.length && await prisma.location.count({
-        where: { id: { in: locationIds }, projectId: req.params.projectId },
-      }) !== locationIds.length) {
+      const { projectId } = req.params;
+      const { resourceIds = [], ...input } = tradeRouteFields.extend({ danger: tradeRouteFields.shape.danger.default('low') }).parse(req.body);
+      const ids = [...new Set(resourceIds)];
+      if (input.fromLocationId && input.fromLocationId === input.toLocationId) {
+        return reply.status(400).send({ error: 'Откуда и куда должны различаться' });
+      }
+      if (!await locationsInProject(projectId, [input.fromLocationId, input.toLocationId])) {
         return reply.status(404).send({ error: 'Локация не найдена' });
       }
+      if (!await resourcesInProject(projectId, ids)) {
+        return reply.status(400).send({ error: 'Ресурс не найден' });
+      }
       const route = await prisma.tradeRoute.create({
-        data: { ...input, projectId: req.params.projectId },
-        include: {
-          fromLocation: { select: { id: true, name: true } },
-          toLocation: { select: { id: true, name: true } },
-        },
+        data: { ...input, projectId, resources: { createMany: { data: ids.map((resourceId) => ({ resourceId })) } } },
+        include: routeDetails,
       });
       return reply.status(201).send({ tradeRoute: route });
     },
@@ -277,40 +308,46 @@ export async function economyRoutes(app: FastifyInstance) {
       if (!(await assertProjectOwnership(req.params.projectId, req.user!.id))) {
         return reply.status(404).send({ error: 'Project not found' });
       }
-      const input = z.object({
-        name: z.string().trim().min(1).max(200).optional(),
-        fromLocationId: z.string().nullable().optional(),
-        toLocationId: z.string().nullable().optional(),
-        distanceKm: z.number().positive().nullable().optional(),
-        travelDays: z.number().int().positive().nullable().optional(),
-        danger: z.enum(['low', 'medium', 'high', 'extreme']).optional(),
-        description: z.string().max(2000).nullable().optional(),
-      }).parse(req.body);
-      if (Object.keys(input).length === 0) {
+      const { projectId, routeId } = req.params;
+      const { resourceIds, ...input } = tradeRouteFields.partial().parse(req.body);
+      const ids = resourceIds ? [...new Set(resourceIds)] : undefined;
+      if (!ids && Object.keys(input).length === 0) {
         return reply.status(400).send({ error: 'Нечего сохранять' });
       }
-      if (input.fromLocationId && input.toLocationId && input.fromLocationId === input.toLocationId) {
-        return reply.status(400).send({ error: 'Откуда и куда должны различаться' });
-      }
-      const locationIds = [...new Set([input.fromLocationId, input.toLocationId].filter((id): id is string => id != null))];
-      if (locationIds.length && await prisma.location.count({
-        where: { id: { in: locationIds }, projectId: req.params.projectId },
-      }) !== locationIds.length) {
+      if (!await locationsInProject(projectId, [input.fromLocationId, input.toLocationId])) {
         return reply.status(404).send({ error: 'Локация не найдена' });
       }
-      const result = await prisma.tradeRoute.updateMany({
-        where: { id: req.params.routeId, projectId: req.params.projectId },
-        data: input,
+      if (ids && !await resourcesInProject(projectId, ids)) {
+        return reply.status(400).send({ error: 'Ресурс не найден' });
+      }
+      const result = await prisma.$transaction(async (tx) => {
+        const [current] = await tx.$queryRaw<Array<{ fromLocationId: string | null; toLocationId: string | null }>>`
+          SELECT "fromLocationId", "toLocationId" FROM trade_routes
+          WHERE id = ${routeId} AND "projectId" = ${projectId} FOR UPDATE
+        `;
+        if (!current) return { error: 'Торговый путь не найден', status: 404 } as const;
+        const from = input.fromLocationId === undefined ? current.fromLocationId : input.fromLocationId;
+        const to = input.toLocationId === undefined ? current.toLocationId : input.toLocationId;
+        if (from && from === to) return { error: 'Откуда и куда должны различаться', status: 400 } as const;
+        const tradeRoute = await tx.tradeRoute.update({
+          where: { id: routeId },
+          data: {
+            ...input,
+            resources: ids ? {
+              deleteMany: { resourceId: { notIn: ids } },
+              upsert: ids.map((resourceId) => ({
+                where: { routeId_resourceId: { routeId, resourceId } },
+                create: { resourceId },
+                update: {},
+              })),
+            } : undefined,
+          },
+          include: routeDetails,
+        });
+        return { tradeRoute };
       });
-      if (result.count === 0) return reply.status(404).send({ error: 'Торговый путь не найден' });
-      const tradeRoute = await prisma.tradeRoute.findFirst({
-        where: { id: req.params.routeId, projectId: req.params.projectId },
-        include: {
-          fromLocation: { select: { id: true, name: true } },
-          toLocation: { select: { id: true, name: true } },
-        },
-      });
-      return { tradeRoute };
+      if ('error' in result) return reply.status(result.status!).send({ error: result.error });
+      return result;
     },
   );
 
@@ -326,6 +363,69 @@ export async function economyRoutes(app: FastifyInstance) {
       });
       if (!result.count) return reply.status(404).send({ error: 'Trade route not found' });
       return reply.status(204).send();
+    },
+  );
+
+  app.get<{ Params: { projectId: string; characterId: string } }>(
+    '/api/projects/:projectId/economy/wallets/:characterId/history',
+    async (req, reply) => {
+      app.requireAuth(req);
+      const { projectId, characterId } = req.params;
+      if (!(await assertProjectOwnership(projectId, req.user!.id))) {
+        return reply.status(404).send({ error: 'Проект не найден' });
+      }
+      if (!await prisma.character.count({ where: { id: characterId, projectId } })) {
+        return reply.status(404).send({ error: 'Персонаж не найден' });
+      }
+      const { before, beforeId } = z.object({
+        before: z.iso.datetime().optional(),
+        beforeId: z.string().min(1).optional(),
+      }).parse(req.query);
+      const count = 25;
+      const rows = await prisma.characterLedger.findMany({
+        where: {
+          projectId,
+          characterId,
+          calculator: { projectId, kind: 'money' },
+          OR: before && beforeId ? [
+            { createdAt: { lt: before } },
+            { createdAt: before, id: { lt: beforeId } },
+          ] : undefined,
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: count + 1,
+        select: {
+          id: true, delta: true, note: true, createdAt: true,
+          calculator: { select: { name: true, key: true, unit: true } },
+          chapter: { select: { ...chapterDetails, parent: { select: chapterDetails } } },
+        },
+      });
+      const history = rows.slice(0, count);
+      const chapterIds = [...new Set(history.flatMap((row) => row.chapter ? [row.chapter.id] : []))];
+      const sources = chapterIds.length ? await prisma.timelineReview.findMany({
+        where: { disposition: 'accepted', job: { timelineChapterId: { in: chapterIds } }, event: { projectId } },
+        select: { event: eventDetails, job: { select: { timelineChapterId: true } } },
+        orderBy: [{ jobId: 'asc' }, { proposalIndex: 'asc' }],
+      }) : [];
+      const last = history.at(-1);
+      return {
+        entries: history.map(({ chapter, ...row }) => {
+          const linked = [
+            chapter?.event,
+            chapter?.parent?.event,
+            ...sources.filter((source) => source.job.timelineChapterId === chapter?.id).map((source) => source.event),
+          ];
+          return {
+            ...row,
+            chapter: chapter && {
+              id: chapter.id, projectId: chapter.projectId, title: chapter.title, parentTitle: chapter.parent?.title,
+            },
+            events: [...new Map(linked.flatMap((event) => event?.projectId === projectId
+              ? [[event.id, { id: event.id, name: event.name, at: event.at }] as const] : [])).values()],
+          };
+        }),
+        next: rows.length > count && last ? { before: last.createdAt, beforeId: last.id } : null,
+      };
     },
   );
 }
