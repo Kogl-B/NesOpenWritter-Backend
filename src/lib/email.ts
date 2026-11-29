@@ -1,26 +1,13 @@
-import { Resend } from 'resend';
-
 import { env } from './env.js';
 import { logger } from './logger.js';
+import { createMailSender, emailProvider } from './emailTransport.js';
+import { captureError } from './sentry.js';
+import { prisma } from './prisma.js';
 
-let cachedClient: Resend | null = null;
-let warnedAboutMissing = false;
-
-function getClient(): Resend | null {
-  if (cachedClient) return cachedClient;
-  if (!env.RESEND_API_KEY) {
-    if (!warnedAboutMissing) {
-      logger.warn('RESEND_API_KEY not set — email sends will be no-ops');
-      warnedAboutMissing = true;
-    }
-    return null;
-  }
-  cachedClient = new Resend(env.RESEND_API_KEY);
-  return cachedClient;
-}
+const sender = createMailSender(env);
 
 export function isEmailConfigured(): boolean {
-  return Boolean(env.RESEND_API_KEY);
+  return emailProvider(env) !== null;
 }
 
 interface SendParams {
@@ -28,35 +15,30 @@ interface SendParams {
   subject: string;
   html: string;
   text: string;
+  userId?: string;
 }
 
 async function send(params: SendParams): Promise<void> {
-  const client = getClient();
-  if (!client) {
-    logger.info(
-      { to: params.to, subject: params.subject },
-      'email skipped — no RESEND_API_KEY',
-    );
-    return;
-  }
   try {
-    const result = await client.emails.send({
-      from: env.EMAIL_FROM,
-      to: params.to,
-      subject: params.subject,
-      html: params.html,
-      text: params.text,
-    });
-    if (result.error) {
-      logger.error({ err: result.error, to: params.to }, 'resend send failed');
-      return;
+    const { userId: _userId, ...message } = params;
+    const result = await sender.send(message);
+    logger.info({ provider: result.provider, id: result.id, userId: params.userId }, 'EMAIL_ACCEPTED');
+  } catch (error) {
+    const context = { code: 'AUTH_EMAIL_DELIVERY_FAILED', provider: sender.provider, userId: params.userId, source: 'email.ts' };
+    logger.fatal(context, 'Не удалось отправить служебное письмо');
+    captureError(error, context);
+    if (params.userId) {
+      try {
+        const message = `[CRITICAL] AUTH_EMAIL_DELIVERY_FAILED provider=${sender.provider ?? 'none'} user=${params.userId} source=email.ts`;
+        const existing = await prisma.appErrorReport.findFirst({ where: {
+          userId: params.userId, message, createdAt: { gte: new Date(Date.now() - 60_000) },
+        } });
+        if (!existing) await prisma.appErrorReport.create({ data: { userId: params.userId, message, page: '/forgot-password' } });
+      } catch {
+        logger.error({ ...context, code: 'AUTH_EMAIL_FAILURE_REPORT_FAILED' }, 'Не удалось сохранить сообщение о сбое почты');
+      }
     }
-    logger.info(
-      { to: params.to, subject: params.subject, id: result.data?.id },
-      'email sent',
-    );
-  } catch (err) {
-    logger.error({ err, to: params.to }, 'resend send threw');
+    throw error;
   }
 }
 
@@ -104,13 +86,23 @@ export async function sendVerificationEmail(opts: {
 export async function sendPasswordResetEmail(opts: {
   to: string;
   resetUrl: string;
+  userId?: string;
 }): Promise<void> {
   const { html, text } = layout({
     heading: 'Сброс пароля',
     body: 'Кто-то запросил сброс пароля для вашего аккаунта. Если это были не вы — просто проигнорируйте это письмо. Ссылка действует 1 час.',
     cta: { url: opts.resetUrl, label: 'Создать новый пароль' },
   });
-  await send({ to: opts.to, subject: 'Сброс пароля — OpenWritter', html, text });
+  await send({ to: opts.to, userId: opts.userId, subject: 'Сброс пароля — OpenWritter', html, text });
+}
+
+export async function sendPasswordChangedEmail(opts: { to: string; userId: string }): Promise<void> {
+  const { html, text } = layout({
+    heading: 'Пароль изменён',
+    body: 'Пароль вашего аккаунта OpenWritter изменён. Все предыдущие сессии закрыты. Если это были не вы, сразу запросите восстановление доступа.',
+    cta: { url: `${env.FRONTEND_URL}/forgot-password`, label: 'Восстановить доступ' },
+  });
+  await send({ ...opts, subject: 'Пароль изменён — OpenWritter', html, text });
 }
 
 export async function sendTwoFactorEnabledEmail(opts: { to: string }): Promise<void> {

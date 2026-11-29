@@ -5,6 +5,7 @@ import { auth } from '../lib/auth.js';
 import { browserOrigins, env } from '../lib/env.js';
 import { requestNetwork, VERIFIED_IP_HEADER } from '../lib/requestNetwork.js';
 import { browserSource, writeNeedsBrowserOrigin } from '../lib/browserWritePolicy.js';
+import { isEmailConfigured } from '../lib/email.js';
 
 type AuthSession = typeof auth.$Infer.Session;
 type AuthUser = AuthSession['user'];
@@ -75,6 +76,12 @@ const authPlugin: FastifyPluginAsync = async (app) => {
     method: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'],
     url: '/api/auth/*',
     handler: async (req, reply) => {
+      const path = req.url.split('?', 1)[0];
+      if (req.method === 'POST' && (path === '/api/auth/request-password-reset' || path === '/api/auth/send-verification-email'
+        || (path === '/api/auth/sign-up/email' && env.REQUIRE_EMAIL_VERIFICATION !== 'false')) && !isEmailConfigured()) {
+        req.log.fatal({ code: 'AUTH_EMAIL_NOT_CONFIGURED', source: 'auth.ts' }, 'Почтовый сервис не подключён');
+        return reply.status(503).send({ code: 'EMAIL_DELIVERY_UNAVAILABLE', message: 'Отправка писем временно недоступна. Попробуйте позже.' });
+      }
       const url = new URL(env.BETTER_AUTH_URL);
       const queryStart = req.url.indexOf('?');
       url.pathname = queryStart === -1 ? req.url : req.url.slice(0, queryStart);

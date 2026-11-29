@@ -36,6 +36,7 @@ model User {
   createdAt        DateTime              @default(now())
   updatedAt        DateTime              @updatedAt
 
+  avatarPhotos ProfileAvatarPhoto[]
   sessions    Session[]
   accounts    Account[]
   projects    Project[]
@@ -1876,4 +1877,16 @@ model AdSenseSync {
   syncedAt    DateTime
 
   @@map("adsense_sync")
+}
+
+
+model ProfileAvatarPhoto {
+  id        String   @id @default(cuid())
+  userId    String
+  source    String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt, id])
+  @@map("profile_avatar_photos")
 }

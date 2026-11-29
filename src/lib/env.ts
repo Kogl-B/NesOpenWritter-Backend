@@ -22,7 +22,7 @@ const envSchema = z.object({
   // email-лист админов (через запятую); пусто = админ-эндпоинты выключены
   ADMIN_EMAILS: z.string().optional().default(''),
 
-  // Отключение email-верификации (для прода без RESEND_API_KEY)
+  // Независимая настройка подтверждения email при регистрации.
   REQUIRE_EMAIL_VERIFICATION: z.string().optional().default('true'),
 
   BETTER_AUTH_SECRET: z.string().min(32),
@@ -38,10 +38,14 @@ const envSchema = z.object({
     .optional()
     .transform((v) => (v === '' ? undefined : v)),
 
-  // Resend (transactional email). Without RESEND_API_KEY the email module
-  // logs intent and returns silently — Better-Auth handlers won't crash if
-  // email isn't configured yet.
+  // Transactional email: SMTP or Resend. Missing delivery is an explicit error.
+  EMAIL_TRANSPORT: z.enum(['auto', 'smtp', 'resend']).default('auto'),
   RESEND_API_KEY: z.string().optional(),
+  SMTP_HOST: z.string().optional(),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(465),
+  SMTP_SECURE: z.enum(['true', 'false']).optional(),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASSWORD: z.string().optional(),
   EMAIL_FROM: z.string().default('onboarding@resend.dev'),
 
   // Public frontend URL — used to build links in emails (verify, reset).

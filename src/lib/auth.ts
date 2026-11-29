@@ -6,6 +6,7 @@ import { browserOrigins, env } from './env.js';
 import { prisma } from './prisma.js';
 import {
   sendPasswordResetEmail,
+  sendPasswordChangedEmail,
   sendTwoFactorDisabledEmail,
   sendTwoFactorEnabledEmail,
   sendVerificationEmail,
@@ -60,9 +61,16 @@ export const auth = betterAuth({
     // surface a "check your inbox / resend" UI).
     requireEmailVerification: env.REQUIRE_EMAIL_VERIFICATION !== 'false',
     minPasswordLength: 8,
+    maxPasswordLength: 128,
+    resetPasswordTokenExpiresIn: 60 * 60,
+    revokeSessionsOnPasswordReset: true,
     sendResetPassword: async ({ user, url }) => {
       const finalUrl = withCallbackUrl(url, `${env.FRONTEND_URL}/reset-password`);
-      await sendPasswordResetEmail({ to: user.email, resetUrl: finalUrl });
+      await sendPasswordResetEmail({ to: user.email, userId: user.id, resetUrl: finalUrl });
+    },
+    onPasswordReset: async ({ user }) => {
+      // The password and session revocation are already committed. Mail must not undo a successful reset.
+      try { await sendPasswordChangedEmail({ to: user.email, userId: user.id }); } catch { /* Reported by the mail sender. */ }
     },
   },
 
@@ -76,6 +84,14 @@ export const auth = betterAuth({
   },
 
   ...(socialProviders && { socialProviders }),
+
+  rateLimit: {
+    enabled: true,
+    customRules: {
+      '/request-password-reset': { window: 60, max: 3 },
+      '/reset-password': { window: 60, max: 5 },
+    },
+  },
 
   session: {
     expiresIn: 60 * 60 * 24 * 30,

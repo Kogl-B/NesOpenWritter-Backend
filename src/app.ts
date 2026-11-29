@@ -14,6 +14,7 @@ import { requestNetwork } from './lib/requestNetwork.js';
 import { loggerConfig } from './lib/logger.js';
 import authPlugin from './plugins/auth.js';
 import { healthRoutes } from './routes/health.js';
+import { profileAvatarRoutes } from './routes/profileAvatars.js';
 import { meRoutes } from './routes/me.js';
 import { accountRoutes } from './routes/account.js';
 import { integrationRoutes } from './routes/integrations.js';
@@ -33,6 +34,7 @@ import { logRoutes } from './routes/logs.js';
 import { adminRoutes } from './routes/admin.js';
 import { aiRoutes } from './routes/ai.js';
 import { snapshotRoutes } from './routes/snapshots.js';
+import { automaticWikiRoutes } from './routes/automaticWiki.js';
 import { wikiRoutes } from './routes/wiki.js';
 import { economyRoutes } from './routes/economy.js';
 import { rpgRoutes } from './routes/rpg.js';
@@ -200,6 +202,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   await app.register(healthRoutes);
   await app.register(meRoutes);
+  await app.register(profileAvatarRoutes);
   await app.register(accountRoutes);
   await app.register(integrationRoutes);
   await app.register(projectRoutes);
@@ -220,6 +223,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(aiRoutes);
   await app.register(snapshotRoutes);
   await app.register(wikiRoutes);
+  await app.register(automaticWikiRoutes);
   await app.register(economyRoutes);
   await app.register(rpgRoutes);
   await app.register(featureRoutes);
