@@ -31,35 +31,45 @@ async function blogAudienceCounts(authorId: string, now: Date, postId?: string) 
 
 export async function blogStats(authorId: string) {
   const now = new Date();
-  const [audience, followers, subscribers, earnings, subscriptions] = await Promise.all([
+  const [audience, followers, subscribers, earnings, subscriptions, paidSubscribers, traffic] = await Promise.all([
     blogAudienceCounts(authorId, now),
     prisma.authorFollow.count({ where: { authorId } }),
     prisma.authorSubscription.count({ where: { authorId, ...activeAuthors(now) } }),
     prisma.blogWalletDonation.aggregate({
-      where: { authorId }, _sum: { amountCents: true }, _count: { _all: true },
+      where: { authorId }, _sum: { amountCents: true, feeCents: true }, _count: { _all: true },
     }),
-    prisma.blogAudienceEvent.aggregate({ where: { authorId, amountCents: { gt: 0 } }, _sum: { amountCents: true } }),
+    prisma.blogAudienceEvent.aggregate({ where: { authorId, amountCents: { gt: 0 } }, _sum: { amountCents: true, feeCents: true } }),
+    prisma.authorSubscription.count({ where: { authorId, expiresAt: { gt: now } } }),
+    prisma.$queryRaw<Array<{ day: string; views: number }>>`
+      SELECT day, SUM(views)::float8 AS views FROM blog_traffic_days
+      WHERE "authorId" = ${authorId} AND day >= ${new Date(now.getTime() - 6 * 86_400_000).toISOString().slice(0, 10)}
+      GROUP BY day ORDER BY day
+    `,
   ]);
   return {
     ...audience,
     followers,
     subscribers,
+    paidSubscribers,
+    traffic,
+    trafficDay: now.toISOString().slice(0, 10),
+    feeCents: (earnings._sum.feeCents ?? 0) + (subscriptions._sum.feeCents ?? 0),
     donations: earnings._count._all,
-    donationCents: earnings._sum.amountCents ?? 0,
-    subscriptionCents: subscriptions._sum.amountCents ?? 0,
+    donationCents: (earnings._sum.amountCents ?? 0) - (earnings._sum.feeCents ?? 0),
+    subscriptionCents: (subscriptions._sum.amountCents ?? 0) - (subscriptions._sum.feeCents ?? 0),
   };
 }
 
 export async function singlePostStats(authorId: string, postId: string) {
   const post = await prisma.blogPost.findFirst({
     where: { id: postId, authorId },
-    select: { _count: { select: { likes: true, comments: true } } },
+    select: { _count: { select: { likes: true, comments: { where: { deletedAt: null } } } } },
   });
   if (!post) return null;
   const [audience, earnings] = await Promise.all([
     blogAudienceCounts(authorId, new Date(), postId),
     prisma.blogWalletDonation.aggregate({
-      where: { authorId, postId }, _sum: { amountCents: true }, _count: { _all: true },
+      where: { authorId, postId }, _sum: { amountCents: true, feeCents: true }, _count: { _all: true },
     }),
   ]);
   return {
@@ -67,6 +77,6 @@ export async function singlePostStats(authorId: string, postId: string) {
     likes: post._count.likes,
     comments: post._count.comments,
     donations: earnings._count._all,
-    donationCents: earnings._sum.amountCents ?? 0,
+    donationCents: (earnings._sum.amountCents ?? 0) - (earnings._sum.feeCents ?? 0),
   };
 }

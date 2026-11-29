@@ -93,12 +93,12 @@ function coverPolishPrompt(title: string): string {
 }
 
 /** Отказ до вызова модели: кошелёк, баланс, хранилище и место тарифа. */
-export async function refuseImageStart(userId: string): Promise<void> {
+export async function refuseImageStart(userId: string, requiresStorage = true): Promise<void> {
   const provider = await ensureImageProvider();
   if (!provider.enabled || !provider.keyCipher) {
     throw new AiHttpError(503, 'Администратор ещё не подключил генерацию картинок');
   }
-  if (!isR2Configured() || !env.R2_PUBLIC_BASE_URL) {
+  if (requiresStorage && (!isR2Configured() || !env.R2_PUBLIC_BASE_URL)) {
     throw new AiHttpError(503, 'Хранилище картинок не настроено');
   }
   const account = await prisma.user.findUnique({
@@ -119,6 +119,7 @@ export async function refuseImageStart(userId: string): Promise<void> {
       throw new AiHttpError(403, 'Месячный лимит генерации картинок исчерпан');
     }
   }
+  if (!requiresStorage) return;
   const tier = getTier(await getUserPlan(userId));
   if (tier.storageLimitMb != null) {
     const used = await getStorageUsedBytes(userId);
@@ -161,13 +162,9 @@ async function storeImage(input: {
   return stored.publicUrl;
 }
 
-/** Рисует один кадр, кладёт его в хранилище и только потом списывает баланс. */
-export async function performImage(userId: string, raw: unknown, projectId: string): Promise<ImageResult> {
-  const input = imageRequestSchema.parse(raw);
-  const bookId = projectId || input.projectId || '';
-  if (!bookId) throw new AiHttpError(400, 'Откройте книгу: картинке некуда сохраниться');
+export async function drawAccountImage(userId: string, input: Pick<z.infer<typeof imageRequestSchema>, 'prompt' | 'mode' | 'reference'>, requiresStorage: boolean) {
   const reference = referenceImage(input.reference);
-  await refuseImageStart(userId);
+  await refuseImageStart(userId, requiresStorage);
   const provider = await ensureImageProvider();
   const mode = input.mode ?? (isOpenAIImageModel(provider.model) ? provider.model : DEFAULT_OPENAI_IMAGE_MODEL);
   let keys: string[];
@@ -189,6 +186,22 @@ export async function performImage(userId: string, raw: unknown, projectId: stri
   } catch (err) {
     throw new AiHttpError(502, err instanceof Error ? err.message : 'OpenAI не вернул картинку');
   }
+  const measured = imageCostUsdMicros(drawn.usage, {
+    textUsdPerM: provider.inputMissUsdPerM,
+    imageInUsdPerM: provider.inputHitUsdPerM,
+    imageOutUsdPerM: provider.outputUsdPerM,
+  });
+  const costUsdMicros = withMarkup(measured && measured > 0 ? measured : 100_000, provider.chargeMultiplier);
+  const cents = Math.max(1, centsFromMicros(costUsdMicros));
+  return { drawn, provider, mode, reference, costUsdMicros, cents, tokens: imageTokenCounts(drawn.usage) };
+}
+
+/** Рисует один кадр, кладёт его в хранилище и только потом списывает баланс. */
+export async function performImage(userId: string, raw: unknown, projectId: string): Promise<ImageResult> {
+  const input = imageRequestSchema.parse(raw);
+  const bookId = projectId || input.projectId || '';
+  if (!bookId) throw new AiHttpError(400, 'Откройте книгу: картинке некуда сохраниться');
+  const { drawn, provider, mode, reference, costUsdMicros, cents, tokens } = await drawAccountImage(userId, input, true);
   const deliver = input.deliver ?? { type: 'file' as const };
   const kind = deliver.kind ?? 'other';
   const href = await storeImage({
@@ -210,15 +223,7 @@ export async function performImage(userId: string, raw: unknown, projectId: stri
       logger.error({ err, userId, projectId: bookId }, 'Картинка сохранена, но в строку таблицы не встала');
     }
   }
-  const measured = imageCostUsdMicros(drawn.usage, {
-    textUsdPerM: provider.inputMissUsdPerM,
-    imageInUsdPerM: provider.inputHitUsdPerM,
-    imageOutUsdPerM: provider.outputUsdPerM,
-  });
-  const costUsdMicros = withMarkup(measured && measured > 0 ? measured : 100_000, provider.chargeMultiplier);
-  const cents = Math.max(1, centsFromMicros(costUsdMicros));
   const chargedCents = await takeAiCents(userId, cents);
-  const tokens = imageTokenCounts(drawn.usage);
   try {
     await recordUsage({
       userId,

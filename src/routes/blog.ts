@@ -1,5 +1,10 @@
 import sanitizeHtml from 'sanitize-html';
-import { blogAppearanceSchema, readBlogAppearance } from '../lib/blogAppearance.js';
+import { blogCommentRemover } from '../lib/blogCommentRemoval.js';
+import { publicAuthorAbout } from '../lib/publicAuthor.js';
+import { blogImagesSchema, blogMediaLinks, blogStudioSchema, readBlogGoals, readBlogStudio } from '../lib/blogStudio.js';
+import { registerBlogImages } from './blogImages.js';
+import { registerBlogStudioRoutes } from './blogStudio.js';
+import { blogAppearanceSchema, publicBlogAppearance, readBlogAppearance } from '../lib/blogAppearance.js';
 import { Prisma } from '@prisma/client';
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -25,7 +30,10 @@ import { coverHref } from '../lib/ai/place.js';
 import { activeAuthors, buyAuthorSubscription, cancellationReasons, changeAuthorAccess, lockLevel, paymentSchema, quoteAuthorSubscription } from '../lib/authorSubscriptions.js';
 import { lockWallets } from '../lib/wallet.js';
 import { blogEarnings, earningsActivities, earningsListQuery, earningsPeriod, earningsSubscribers, exportBlogEarnings } from '../lib/blogEarnings.js';
-import { requireAdmin } from '../lib/accountStatus.js';
+import { requireAdmin, resolveAccountStatus } from '../lib/accountStatus.js';
+
+import { readSuggestionLimit, updateSuggestionLimit, withSuggestionPair } from '../lib/blogSuggestionLimits.js';
+import { maxSuggestions, suggestionDayMs } from '../lib/blogSuggestionPolicy.js';
 
 import { readSuggestionLimit, updateSuggestionLimit, withSuggestionPair } from '../lib/blogSuggestionLimits.js';
 import { maxSuggestions, suggestionDayMs } from '../lib/blogSuggestionPolicy.js';
@@ -67,6 +75,7 @@ const levelSchema = z.object({
   description: z.string().trim().max(500).optional(),
   priceRub: z.number().int().min(0).max(100_000),
   avatar: z.string().max(120_000).optional(),
+  illustration: z.union([z.literal(''), blogImagesSchema.shape.cover.unwrap().unwrap()]).optional(),
   available: z.boolean().optional(),
 });
 
@@ -78,13 +87,19 @@ const blogProfileSchema = z.object({
   defaultAudience: z.enum(['all', 'subscribers', 'self']),
   defaultCommentAccess: z.enum(['all', 'subscribers', 'none']),
   appearance: blogAppearanceSchema.optional(),
+  studio: blogStudioSchema.optional(),
+  images: blogImagesSchema.optional(),
 });
 
 const subscriptionSchema = z.object({ levelId: z.string().min(1).max(80).nullable() });
 const trafficSource = z.enum(['direct', 'site', 'search', 'social', 'external', 'unknown']);
-const blogProfileSelect = { nickname: true, title: true, description: true, defaultAudience: true, defaultCommentAccess: true, appearance: true } as const;
+const blogProfileSelect = { nickname: true, title: true, description: true, defaultAudience: true, defaultCommentAccess: true, appearance: true, studio: true, coverImage: true, avatarImage: true, backgroundImage: true, authorId: true } as const;
 function blogProfileView(profile: Prisma.BlogProfileGetPayload<{ select: typeof blogProfileSelect }>) {
-  return { ...profile, nickname: profile.nickname ?? '', appearance: readBlogAppearance(profile.appearance) };
+  const { authorId, coverImage, avatarImage, backgroundImage, ...settings } = profile;
+  return {
+    ...settings, nickname: settings.nickname ?? '', appearance: readBlogAppearance(settings.appearance),
+    studio: readBlogStudio(settings.studio), assets: blogMediaLinks(authorId, { coverImage, avatarImage, backgroundImage }),
+  };
 }
 
 const publishedOrder: Prisma.BlogPostOrderByWithRelationInput[] = [
@@ -221,7 +236,7 @@ function card(post: PostRow, extra: {
 const postInclude = {
   author: { select: { name: true, image: true, blogProfile: { select: { nickname: true } } } },
   level: { select: { id: true, title: true, priceRub: true } },
-  _count: { select: { comments: true, likes: true } },
+  _count: { select: { comments: { where: { deletedAt: null } }, likes: true } },
 } as const;
 
 async function accessPrice(userId: string | undefined, authorId: string): Promise<number | null> {
@@ -327,7 +342,7 @@ const feedOrder = {
   oldest: Prisma.sql`${publicationDate} ASC`,
   likes: Prisma.sql`${byLikes}, ${publicationDate} DESC`,
   views: Prisma.sql`b.views DESC, ${publicationDate} DESC`,
-  discussed: Prisma.sql`(SELECT count(*) FROM blog_comments AS c WHERE c."postId" = b.id) DESC, ${byLikes}, ${publicationDate} DESC`,
+  discussed: Prisma.sql`(SELECT count(*) FROM blog_comments AS c WHERE c."postId" = b.id AND c."deletedAt" IS NULL) DESC, ${byLikes}, ${publicationDate} DESC`,
 };
 
 async function filteredFeed(req: FastifyRequest) {
@@ -451,6 +466,8 @@ async function changeReaction(app: FastifyInstance, req: FastifyRequest<{ Params
 }
 
 export const blogRoutes: FastifyPluginAsync = async (app) => {
+  registerBlogImages(app);
+  registerBlogStudioRoutes(app);
   app.addHook('preHandler', async (req, reply) => {
     if (await denyBlogGeo(req, reply)) return reply;
   });
@@ -461,15 +478,18 @@ export const blogRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { authorId: string }; Querystring: { posts?: string } }>('/api/blog/authors/:authorId', async (req) => {
     const author = await prisma.user.findUnique({
       where: { id: req.params.authorId },
-      select: { id: true, name: true, blogProfile: { select: { nickname: true, title: true, description: true, appearance: true } } },
+      select: { id: true, name: true, image: true, settings: true, blogProfile: { select: blogProfileSelect } },
     });
     if (!author) return { author: null, levels: [], posts: [], following: false, subscribedLevelId: null, followers: 0 };
-    const [levels, followers, follow, sub, posts] = await Promise.all([
+    const [levels, followers, follow, sub, posts, subscriberCount, postCount, goals] = await Promise.all([
       prisma.authorLevel.findMany({ where: { authorId: author.id }, orderBy: { priceRub: 'asc' } }),
       prisma.authorFollow.count({ where: { authorId: author.id } }),
       req.user ? prisma.authorFollow.findUnique({ where: { userId_authorId: { userId: req.user.id, authorId: author.id } } }) : null,
       req.user ? prisma.authorSubscription.findFirst({ where: { userId: req.user.id, authorId: author.id, ...activeAuthors() } }) : null,
       req.query.posts === '1' ? publishedCards(req, author.id) : [],
+      prisma.authorSubscription.count({ where: { authorId: author.id, ...activeAuthors() } }),
+      prisma.blogPost.count({ where: { authorId: author.id, published: true, audience: { not: 'self' } } }),
+      readBlogGoals(author.id, true),
     ]);
     return {
       author: {
@@ -478,10 +498,14 @@ export const blogRoutes: FastifyPluginAsync = async (app) => {
         nickname: author.blogProfile?.nickname ?? '',
         title: author.blogProfile?.title ?? '',
         description: author.blogProfile?.description ?? '',
-        appearance: readBlogAppearance(author.blogProfile?.appearance),
+        image: coverHref(author.image),
+        about: publicAuthorAbout(author.settings),
+        appearance: publicBlogAppearance(author.blogProfile?.appearance),
+        studio: readBlogStudio(author.blogProfile?.studio),
+        assets: blogMediaLinks(author.id, author.blogProfile),
       },
       posts,
-      followers,
+      followers, subscriberCount, postCount, goals,
       following: Boolean(follow),
       subscribedLevelId: sub?.levelId ?? null,
       subscribedUntil: sub?.expiresAt ?? null,
@@ -492,6 +516,7 @@ export const blogRoutes: FastifyPluginAsync = async (app) => {
         description: level.description,
         priceRub: level.priceRub,
         avatar: level.avatar,
+        illustration: level.illustration,
         available: level.available,
       })),
     };
@@ -568,27 +593,29 @@ export const blogRoutes: FastifyPluginAsync = async (app) => {
     const moderator = Boolean(req.user && post.moderators?.some((row) => row.user.id === req.user!.id));
     const locked = !canSee(post, req.user?.id, price);
     const names = new Map(post.comments.map((comment) => [comment.id, comment.authorName || 'Читатель']));
-    const [attachments, reactions] = await Promise.all([
+    const [attachments, reactions, admin] = await Promise.all([
       publicAttachments([post], geo, blocks.books),
       postReactions([post.id], req.user?.id),
+      req.user ? resolveAccountStatus(req.user.id, req.user.email).then((status) => status === 'admin') : false,
     ]);
     return {
       post: card(post, {
         ...reactionSummary(reactions, post.id),
         locked,
         canComment: canWriteComment(post, req.user?.id, price, moderator || req.user?.id === post.authorId),
-        canModerate: req.user?.id === post.authorId || moderator,
+        canModerate: req.user?.id === post.authorId || moderator || admin,
         attachment: attachments.get(post.id),
       }),
       comments: locked ? [] : post.comments.reverse().map((comment) => ({
         id: comment.id,
         authorName: comment.authorName || 'Читатель',
-        body: comment.body,
+        body: comment.deletedAt ? '' : comment.body,
+        deletedByRole: comment.deletedByRole,
         parentId: comment.parentId,
         parentAuthorName: comment.parentId ? names.get(comment.parentId) ?? '' : '',
         createdAt: comment.createdAt.toISOString(),
         mine: comment.userId === req.user?.id,
-        attachments: comment.files,
+        attachments: comment.deletedAt ? [] : comment.files,
       })),
     };
   });
@@ -670,25 +697,29 @@ export const blogRoutes: FastifyPluginAsync = async (app) => {
       files.push({ name, size: data.length, data, position });
     }
     const parentId = input.parentId ?? '';
-    const parent = parentId
-      ? await prisma.blogComment.findFirst({
-        where: { id: parentId, postId: post.id },
-        select: { userId: true, authorName: true },
-      })
-      : null;
-    if (parentId && !parent) return reply.status(400).send({ error: 'Комментарий для ответа не найден' });
-    const me = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } });
-    const comment = await prisma.blogComment.create({
-      data: {
-        postId: post.id,
-        userId: req.user!.id,
-        authorName: me?.name?.trim() || 'Читатель',
-        body: input.body,
-        parentId,
-        ...(files.length > 0 && { files: { create: files } }),
-      },
-      include: { files: commentFiles },
+    const writerId = req.user!.id;
+    const me = await prisma.user.findUnique({ where: { id: writerId }, select: { name: true } });
+    const result = await prisma.$transaction(async (tx) => {
+      const [parent] = parentId ? await tx.$queryRaw<Array<{ userId: string; authorName: string }>>`
+        SELECT "userId", "authorName" FROM blog_comments
+        WHERE id = ${parentId} AND "postId" = ${post.id} AND "deletedAt" IS NULL FOR SHARE
+      ` : [];
+      if (parentId && !parent) return null;
+      const comment = await tx.blogComment.create({
+        data: {
+          postId: post.id,
+          userId: writerId,
+          authorName: me?.name?.trim() || 'Читатель',
+          body: input.body,
+          parentId,
+          ...(files.length > 0 && { files: { create: files } }),
+        },
+        include: { files: commentFiles },
+      });
+      return { comment, parent };
     });
+    if (!result) return reply.status(400).send({ error: 'Комментарий для ответа не найден' });
+    const { comment, parent } = result;
     await writeNotices(commentNotices({
       target: 'blog',
       actorId: req.user!.id,
@@ -721,7 +752,7 @@ export const blogRoutes: FastifyPluginAsync = async (app) => {
     if (!post || !await visibleToViewer(post, userId) || !canSee(post, userId, await accessPrice(userId, post.authorId))) {
       return reply.status(404).send({ error: 'Файл не найден' });
     }
-    const file = await prisma.blogCommentFile.findFirst({ where: { id: fileId, commentId, comment: { postId: id } } });
+    const file = await prisma.blogCommentFile.findFirst({ where: { id: fileId, commentId, comment: { postId: id, deletedAt: null } } });
     if (!file) return reply.status(404).send({ error: 'Файл не найден' });
     const encodedName = encodeURIComponent(file.name).replace(/['()*]/g, (char) => '%' + char.charCodeAt(0).toString(16));
     return reply
@@ -739,11 +770,20 @@ export const blogRoutes: FastifyPluginAsync = async (app) => {
       select: { id: true, userId: true, post: { select: { authorId: true, moderators: { select: { userId: true } } } } },
     });
     if (!comment) return reply.status(404).send({ error: 'Комментарий не найден' });
-    const moderator = comment.post.moderators.some((row) => row.userId === req.user!.id);
-    if (comment.userId !== req.user!.id && comment.post.authorId !== req.user!.id && !moderator) {
-      return reply.status(403).send({ error: 'Удалить комментарий может автор, модератор или тот, кто его написал' });
-    }
-    await prisma.blogComment.delete({ where: { id: comment.id } });
+    const current = req.user!;
+    const writer = comment.userId === current.id;
+    const author = comment.post.authorId === current.id;
+    const moderator = comment.post.moderators.some((row) => row.userId === current.id);
+    const admin = !writer && !author && await resolveAccountStatus(current.id, current.email) === 'admin';
+    const role = blogCommentRemover({ writer, author, moderator, admin });
+    if (!role) return reply.status(403).send({ error: 'Недостаточно прав для удаления комментария' });
+    await prisma.$transaction(async (tx) => {
+      const removed = await tx.blogComment.updateMany({
+        where: { id: comment.id, deletedAt: null },
+        data: { body: '', deletedAt: new Date(), deletedByRole: role },
+      });
+      if (removed.count) await tx.blogCommentFile.deleteMany({ where: { commentId: comment.id } });
+    });
     return reply.status(204).send();
   });
 
@@ -903,7 +943,7 @@ export const blogRoutes: FastifyPluginAsync = async (app) => {
       amountCents: z.number().int().min(100).max(10_000_000),
       note: z.string().trim().max(200).default(''),
     }).parse(req.body);
-    let result = await previousBlogDonation(senderId, req.params.id, input);
+    let result = await previousBlogDonation(senderId, { postId: req.params.id }, input);
     if (!result) {
       const post = await prisma.blogPost.findFirst({
         where: { id: req.params.id, published: true, audience: { not: 'self' } },
@@ -913,7 +953,7 @@ export const blogRoutes: FastifyPluginAsync = async (app) => {
       if (!post || blocks.blogs.has(post.id) || blocks.people.has(post.authorId)) {
         return reply.status(404).send({ error: 'Запись не найдена' });
       }
-      result = await transferBlogDonation(senderId, post.authorId, post.id, input);
+      result = await transferBlogDonation(senderId, post.authorId, { postId: post.id }, input);
     }
     if (!result.receipt) return reply.status(result.status).send({ error: result.error });
     const donation = result.receipt;
@@ -921,13 +961,13 @@ export const blogRoutes: FastifyPluginAsync = async (app) => {
       authorId: donation.authorId,
       actorId: senderId,
       actorName: req.user!.name || 'Читатель',
-      amountCents: donation.amountCents,
+      amountCents: donation.amountCents - donation.feeCents,
       postId: donation.postId,
       postTitle: donation.postTitle,
       donationId: donation.id,
       note: input.note,
     }));
-    return reply.status(201).send({ donationId: donation.id, amountCents: donation.amountCents });
+    return reply.status(201).send({ donationId: donation.id, amountCents: donation.amountCents, feeCents: donation.feeCents, netCents: donation.amountCents - donation.feeCents });
   });
 
   app.get('/api/me/blog/people', async (req) => {
@@ -980,6 +1020,7 @@ export const blogRoutes: FastifyPluginAsync = async (app) => {
         description: level.description,
         priceRub: level.priceRub,
         avatar: level.avatar,
+        illustration: level.illustration,
         available: level.available,
         postCount: level._count.posts,
         subscriberCount: level._count.subscriptions,
@@ -1022,15 +1063,38 @@ export const blogRoutes: FastifyPluginAsync = async (app) => {
 
   app.put('/api/me/blog/profile', async (req, reply) => {
     app.requireAuth(req);
-    const input = blogProfileSchema.parse(req.body);
+    const { images, ...input } = blogProfileSchema.parse(req.body);
     const authorId = req.user!.id;
-    const data = { ...input, nickname: input.nickname || null };
+    const data = {
+      ...input, nickname: input.nickname || null,
+      coverImage: images?.cover, avatarImage: images?.avatar, backgroundImage: images?.background,
+    };
     try {
-      const profile = await prisma.blogProfile.upsert({
-        where: { authorId },
-        create: { authorId, ...data },
-        update: data,
-        select: blogProfileSelect,
+      const profile = await prisma.$transaction(async (tx) => {
+        const appearance = data.appearance;
+        let nextAppearance = appearance;
+        // Старые клиенты могут прислать только стандартную тему и вид списка.
+        const studio = data.studio;
+        let nextStudio = studio;
+        const legacyAppearance = appearance && appearance.palettes === undefined;
+        const legacyStudio = studio && studio.socialLinks === undefined;
+        if (legacyAppearance || legacyStudio) {
+          const [stored] = await tx.$queryRaw<Array<{ appearance: unknown; studio: unknown }>>`
+            SELECT appearance, studio FROM blog_profiles WHERE "authorId" = ${authorId} FOR UPDATE
+          `;
+          if (legacyAppearance) nextAppearance = { ...appearance, palettes: readBlogAppearance(stored?.appearance).palettes, paletteId: null };
+          if (legacyStudio) nextStudio = { ...studio, socialLinks: readBlogStudio(stored?.studio).socialLinks };
+        }
+        const next = {
+          ...data, appearance: nextAppearance === undefined ? undefined : readBlogAppearance(nextAppearance),
+          studio: nextStudio === undefined ? undefined : readBlogStudio(nextStudio),
+        };
+        return tx.blogProfile.upsert({
+          where: { authorId },
+          create: { authorId, ...next },
+          update: next,
+          select: blogProfileSelect,
+        });
       });
       return { profile: blogProfileView(profile) };
     } catch (err) {
@@ -1206,6 +1270,7 @@ export const blogRoutes: FastifyPluginAsync = async (app) => {
         description: input.description ?? '',
         priceRub: input.priceRub,
         avatar: input.avatar ?? '',
+        illustration: input.illustration ?? '',
         available: input.available ?? true,
       },
     });

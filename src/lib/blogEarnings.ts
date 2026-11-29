@@ -27,10 +27,10 @@ const dateText = (value: Date | null) => value?.toISOString() ?? '';
 
 function ledger(authorId: string) {
   return Prisma.sql`
-    SELECT id, "senderId" AS actor, "postTitle" AS title, 'donation' AS kind, "amountCents" AS cents,
+    SELECT id, "senderId" AS actor, "postTitle" AS title, 'donation' AS kind, ("amountCents" - "feeCents") AS cents,
            note, "createdAt" AS at FROM blog_wallet_donations WHERE "authorId" = ${authorId}
     UNION ALL
-    SELECT id, "userId" AS actor, "levelTitle" AS title, kind, "amountCents" AS cents,
+    SELECT id, "userId" AS actor, "levelTitle" AS title, kind, ("amountCents" - "feeCents") AS cents,
            reason AS note, "createdAt" AS at FROM blog_audience_events WHERE "authorId" = ${authorId}
   `;
 }
@@ -111,7 +111,7 @@ export async function earningsSubscribers(authorId: string, filter: ListFilter, 
       FROM history ORDER BY "userId","createdAt" DESC, id DESC
     ), totals AS (
       SELECT "userId", MIN("createdAt") FILTER (WHERE kind = 'joined') AS joined,
-        MAX("createdAt") FILTER (WHERE kind = 'cancelled') AS ended, SUM("amountCents")::float8 AS income
+        MAX("createdAt") FILTER (WHERE kind = 'cancelled') AS ended, SUM("amountCents" - "feeCents")::float8 AS income
       FROM history GROUP BY "userId"
     ), charges AS (
       SELECT DISTINCT ON ("userId") "userId","amountCents" FROM history WHERE "amountCents" > 0

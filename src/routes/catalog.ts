@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { publicAuthorAbout } from '../lib/publicAuthor.js';
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
@@ -453,7 +454,7 @@ export const catalogRoutes: FastifyPluginAsync = async (app) => {
         name: author.name?.trim() || 'Автор',
         image: author.image && author.image.length <= 220_000 ? author.image : '',
         createdAt: author.createdAt.toISOString(),
-        about: aboutOf(author.settings),
+        about: publicAuthorAbout(author.settings),
         books: books.length,
         words: books.reduce((sum, book) => sum + book.words, 0),
         followers,
@@ -1101,13 +1102,6 @@ async function commentParentNames(ids: string[]): Promise<Map<string, string>> {
     select: { id: true, authorName: true },
   });
   return new Map(rows.map((row) => [row.id, row.authorName || 'Читатель']));
-}
-
-function aboutOf(settings: unknown): string {
-  if (!settings || typeof settings !== 'object') return '';
-  const root = settings as { about?: unknown; bio?: unknown };
-  const value = typeof root.about === 'string' ? root.about : typeof root.bio === 'string' ? root.bio : '';
-  return value.trim().slice(0, 2000);
 }
 
 function plainExcerpt(body: string): string {

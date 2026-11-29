@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { getRates, bynPerUnit, type RateInfo } from './currency.js';
 import { prisma } from './prisma.js';
+import { blogSettlement } from './blogSettlement.js';
 import { lockWallets, WALLET_DEBT_ERROR } from './wallet.js';
 import { nextSubscriptionMonth } from './subscriptionPeriod.js';
 export { nextSubscriptionMonth } from './subscriptionPeriod.js';
@@ -90,7 +91,7 @@ export async function quoteAuthorSubscription(authorId: string, userId: string, 
   const rate = await rateForPurchase();
   const amountCents = rate ? authorCharge(level.priceRub, rate) : 0;
   if (!amountCents) return failure(503, 'Курс для оплаты сейчас недоступен. Попробуйте позже.');
-  return { status: 200, quote: { amountCents, priceRub: level.priceRub } };
+  return { status: 200, quote: { amountCents, priceRub: level.priceRub, ...blogSettlement(amountCents) } };
 }
 
 async function checkReceipt(db: Pick<Tx, 'blogAudienceEvent'>, input: Required<Pick<AccessInput, 'authorId' | 'userId'>> & { levelId: string }, payment: Payment) {
@@ -132,18 +133,19 @@ export async function buyAuthorSubscription(input: { authorId: string; userId: s
     const wallet = wallets.find((row) => row.id === userId)!;
     if (wallet.aiBalanceCents < 0) return failure(409, WALLET_DEBT_ERROR);
     const debit = BigInt(amount);
+    const { feeCents, netCents } = blogSettlement(amount);
     if (wallet.walletBalanceCents < debit) return failure(409, 'На кошельке OpenWritter недостаточно BYN.');
     const expiresAt = nextSubscriptionMonth(remaining ?? now);
     const stillActive = current && (!current.expiresAt || remaining);
     const kind = !stillActive ? 'joined' : current.levelId === levelId ? 'renewed' : level.priceRub > current.level.priceRub ? 'upgraded' : 'joined';
     await tx.user.update({ where: { id: userId }, data: { walletBalanceCents: { decrement: debit } }, select: { id: true } });
-    await tx.user.update({ where: { id: authorId }, data: { walletBalanceCents: { increment: debit } }, select: { id: true } });
+    await tx.user.update({ where: { id: authorId }, data: { walletBalanceCents: { increment: BigInt(netCents) } }, select: { id: true } });
     await tx.authorSubscription.upsert({
       where, create: { authorId, userId, levelId, expiresAt },
       update: { levelId, expiresAt, cancelledAt: null, ...(!stillActive && { createdAt: now }) },
     });
     const event = await tx.blogAudienceEvent.create({ data: {
-      authorId, userId, kind, levelId, levelTitle: level.title, priceRub: level.priceRub, amountCents: amount,
+      authorId, userId, kind, levelId, levelTitle: level.title, priceRub: level.priceRub, amountCents: amount, feeCents,
       requestId: payment.requestId, expiresAt,
     } });
     return { status: 200, paymentId: event.id, expiresAt };

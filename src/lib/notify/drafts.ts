@@ -247,7 +247,7 @@ export function donationNotice(input: {
   actorId: string;
   actorName: string;
   amountCents: number;
-  postId: string;
+  postId: string | null;
   postTitle: string;
   donationId: string;
   note?: string;
@@ -260,9 +260,9 @@ export function donationNotice(input: {
   return [{
     userId: input.authorId,
     kind: 'blog_donation',
-    title: clip(title ? `Донат к «${title}»` : 'Донат к записи', TITLE),
+    title: clip(input.postId ? (title ? `Донат к «${title}»` : 'Донат к записи') : (title || 'Поддержка блога'), TITLE),
     body: clip(note ? `${name}, ${money}. ${note}` : `${name}, ${money}`, BODY),
-    href: `/blog/${input.postId}`,
+    href: input.postId ? `/blog/${input.postId}` : `/authors/${encodeURIComponent(input.authorId)}/blog`,
     eventKey: `donation:${input.donationId}`,
   }];
 }
