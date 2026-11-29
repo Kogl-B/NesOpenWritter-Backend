@@ -1,6 +1,8 @@
 import { betterAuth } from 'better-auth';
 import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { twoFactor } from 'better-auth/plugins';
+import { APIError, createAuthMiddleware } from 'better-auth/api';
+import { z } from 'zod';
 
 import { browserOrigins, env } from './env.js';
 import { prisma } from './prisma.js';
@@ -15,6 +17,7 @@ import { VERIFIED_IP_HEADER } from './requestNetwork.js';
 import { logger } from './logger.js';
 
 const isProd = env.NODE_ENV === 'production';
+const recoveryMailFailures = new WeakSet<Request>();
 
 /**
  * Better-Auth builds links pointing at the backend (`/api/auth/...`). We
@@ -64,9 +67,15 @@ export const auth = betterAuth({
     maxPasswordLength: 128,
     resetPasswordTokenExpiresIn: 60 * 60,
     revokeSessionsOnPasswordReset: true,
-    sendResetPassword: async ({ user, url }) => {
+    sendResetPassword: async ({ user, url }, request) => {
       const finalUrl = withCallbackUrl(url, `${env.FRONTEND_URL}/reset-password`);
-      await sendPasswordResetEmail({ to: user.email, userId: user.id, resetUrl: finalUrl });
+      try {
+        await sendPasswordResetEmail({ to: user.email, userId: user.id, resetUrl: finalUrl });
+      } catch (error) {
+        // BetterAuth catches background callback errors; retain this request's delivery outcome.
+        if (request) recoveryMailFailures.add(request);
+        throw error;
+      }
     },
     onPasswordReset: async ({ user }) => {
       // The password and session revocation are already committed. Mail must not undo a successful reset.
@@ -84,6 +93,27 @@ export const auth = betterAuth({
   },
 
   ...(socialProviders && { socialProviders }),
+
+  hooks: {
+    before: createAuthMiddleware(async (ctx) => {
+      if (ctx.path !== '/request-password-reset') return;
+      const input = typeof ctx.body?.email === 'string' ? ctx.body.email.trim().toLowerCase() : ctx.body?.email;
+      const email = z.email().safeParse(input);
+      if (!email.success) return; // Endpoint validation returns its normal invalid-input response.
+      ctx.body.email = email.data;
+      const account = await prisma.user.findUnique({ where: { email: email.data }, select: { id: true } });
+      if (!account) throw new APIError('NOT_FOUND', {
+        code: 'ACCOUNT_NOT_FOUND', message: 'Аккаунт с таким адресом не найден. Проверьте адрес электронной почты.',
+      });
+    }),
+    after: createAuthMiddleware(async (ctx) => {
+      if (ctx.path !== '/request-password-reset' || !ctx.request || !recoveryMailFailures.has(ctx.request)) return;
+      recoveryMailFailures.delete(ctx.request);
+      throw new APIError('SERVICE_UNAVAILABLE', {
+        code: 'EMAIL_DELIVERY_UNAVAILABLE', message: 'Не удалось отправить письмо. Попробуйте позже.',
+      });
+    }),
+  },
 
   rateLimit: {
     enabled: true,
