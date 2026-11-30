@@ -1,3 +1,4 @@
+import { characterDraftReserveCents } from '../lib/ai/completeWork.js';
 import type { FastifyPluginAsync, FastifyReply } from 'fastify';
 import { z } from 'zod';
 
@@ -48,6 +49,18 @@ function sendJobError(reply: FastifyReply, err: unknown) {
 }
 
 export const aiRoutes: FastifyPluginAsync = async (app) => {
+  app.get('/api/ai/character-draft', async (req, reply) => {
+    app.requireAuth(req);
+    const { projectId } = z.object({ projectId: z.string().min(1).max(40) }).parse(req.query);
+    const role = await getProjectAccess(projectId, req.user!.id);
+    if (!role || role === 'viewer') return reply.status(404).send({ error: 'Проект не найден' });
+    const [provider, user] = await Promise.all([ensureProvider(), prisma.user.findUniqueOrThrow({ where: { id: req.user!.id }, select: { aiBalanceCents: true, settings: true } })]);
+    const settings = user.settings as { aiPay?: { useWallet?: boolean } } | null;
+    const usesWallet = settings?.aiPay?.useWallet === true;
+    return { enabled: provider.enabled && !!provider.keyCipher, usesWallet, availableCents: user.aiBalanceCents,
+      reservedCents: usesWallet ? characterDraftReserveCents(provider) : 0 };
+  });
+
   app.get('/api/ai/usage', async (req) => {
     app.requireAuth(req);
     const status = await resolveAccountStatus(req.user!.id, req.user!.email);

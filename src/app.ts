@@ -1,3 +1,4 @@
+import { worldImageRoutes } from './routes/worldImages.js';
 import { assertWalletApiContract } from './lib/apiContracts.js';
 import { metricRoute } from './lib/metricRoute.js';
 import { isUniverseSection, universeProjectId } from './lib/universe.js';
@@ -224,6 +225,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(adminRoutes);
   await app.register(geoAdminRoutes);
   await app.register(aiRoutes);
+  await app.register(worldImageRoutes);
   await app.register(snapshotRoutes);
   await app.register(wikiRoutes);
   await app.register(automaticWikiRoutes);

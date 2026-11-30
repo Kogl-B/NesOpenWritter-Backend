@@ -22,7 +22,7 @@ export function continuityHold(resultData: unknown): Hold | undefined {
 type SerializedRequest = Record<string, unknown>;
 function equivalentRequest(first: unknown, second: SerializedRequest) {
   const saved = settingsRecord(first);
-  return ['projectId', 'continuityMode', 'context', 'selection'].every((key) => saved[key] === second[key]);
+  return ['purpose', 'projectId', 'continuityMode', 'context', 'selection', 'instruction'].every((key) => saved[key] === second[key]);
 }
 
 export async function findContinuityRetry(userId: string, input: SerializedRequest, db: Pick<typeof prisma, 'aiJob'> = prisma) {
@@ -31,7 +31,7 @@ export async function findContinuityRetry(userId: string, input: SerializedReque
     where: {
       userId, kind: 'text',
       AND: [
-        { request: { path: ['purpose'], equals: 'continuity-check' } },
+        { request: { path: ['purpose'], equals: input.purpose ?? 'continuity-check' } },
         { request: { path: ['requestId'], equals: input.requestId } },
       ],
     },
@@ -134,7 +134,7 @@ export async function continuityWalletAmounts(userId: string) {
       SELECT SUM((j.result->'_continuityHold'->>'cents')::int)
       FROM ai_jobs j
       WHERE j."userId" = u.id AND j.kind = 'text' AND j.status IN ('queued','running')
-        AND j.request->>'purpose' = 'continuity-check'
+        AND j.request->>'purpose' IN ('continuity-check', 'character-draft')
         AND j.result->'_continuityHold'->>'version' = '1'
         AND jsonb_typeof(j.result->'_continuityHold'->'cents') = 'number'
     ), 0)::bigint AS held

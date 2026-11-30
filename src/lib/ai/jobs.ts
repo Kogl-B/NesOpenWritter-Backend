@@ -1,3 +1,4 @@
+import { CHARACTER_DRAFT_PURPOSE } from './characterDraft.js';
 import type { Prisma } from '@prisma/client';
 import { ZodError } from 'zod';
 
@@ -7,7 +8,7 @@ import { getProjectAccess } from '../access.js';
 import { timelineInputChanged } from '../timeline/publication.js';
 import { extractTimeline } from '../timeline/extraction.js';
 import { AiHttpError } from './aiError.js';
-import { completeSchema, continuityReserveCents, performComplete, refuseTextStart, validateComplete } from './completeWork.js';
+import { completeSchema, continuityReserveCents, characterDraftReserveCents, performComplete, refuseTextStart, validateComplete } from './completeWork.js';
 import { continuityPurpose } from './continuity.js';
 import { continuityHold, failContinuityJob, findContinuityRetry, reserveContinuityJob } from './continuityWallet.js';
 import { performCover, performImage, refuseImageStart } from './imageWork.js';
@@ -146,7 +147,7 @@ function noticeOf(job: { id: string; userId: string; projectId: string; kind: st
 async function runClaimed(id: string): Promise<void> {
   const job = await prisma.aiJob.findUnique({ where: { id } });
   if (!job || job.status !== 'running') return;
-  const paidContinuity = job.kind === 'text' && asRecord(job.request)?.purpose === continuityPurpose;
+  const paidContinuity = job.kind === 'text' && [continuityPurpose, CHARACTER_DRAFT_PURPOSE].includes(String(asRecord(job.request)?.purpose));
   let settled = false;
   try {
     const result = await dispatch(job);
@@ -240,12 +241,12 @@ function releaseTimelineJob(id: string, notBefore: number) {
 export async function startAiJobs(): Promise<void> {
   const restartMessage = 'Сервер перезапустился во время генерации. Запустите её ещё раз.';
   const runningContinuity = await prisma.aiJob.findMany({
-    where: { status: 'running', kind: 'text', request: { path: ['purpose'], equals: continuityPurpose } },
+    where: { status: 'running', kind: 'text', OR: [continuityPurpose, CHARACTER_DRAFT_PURPOSE].map(purpose => ({ request: { path: ['purpose'], equals: purpose } })) },
     select: { id: true, userId: true },
   });
   for (const row of runningContinuity) await failContinuityJob(row.id, row.userId, restartMessage);
   await prisma.aiJob.updateMany({
-    where: { status: 'running', NOT: { kind: 'text', request: { path: ['purpose'], equals: continuityPurpose } } },
+    where: { status: 'running', NOT: { kind: 'text', OR: [continuityPurpose, CHARACTER_DRAFT_PURPOSE].map(purpose => ({ request: { path: ['purpose'], equals: purpose } })) } },
     data: {
       status: 'failed',
       error: restartMessage,
@@ -286,7 +287,7 @@ export async function enqueueAiJob(input: {
   request: Record<string, unknown>;
 }): Promise<{ id: string; done: Promise<AiJobView> }> {
   let row: { id: string };
-  if (input.kind === 'text' && input.request.purpose === continuityPurpose) {
+  if (input.kind === 'text' && [continuityPurpose, CHARACTER_DRAFT_PURPOSE].includes(String(input.request.purpose))) {
     const normalized = completeSchema.parse(input.request);
     const issue = validateComplete(normalized);
     if (issue) throw new AiHttpError(400, issue);
@@ -296,7 +297,7 @@ export async function enqueueAiJob(input: {
     const matching = await findContinuityRetry(input.userId, normalized);
     if (matching) return { id: matching.id, done: waitForReplay(input.userId, matching.id) };
     const provider = await refuseTextStart(input.userId, input.email, false);
-    const reserved = await reserveContinuityJob(input.userId, input.projectId, normalized, continuityReserveCents(normalized, provider));
+    const reserved = await reserveContinuityJob(input.userId, input.projectId, normalized, normalized.purpose === CHARACTER_DRAFT_PURPOSE ? characterDraftReserveCents(provider) : continuityReserveCents(normalized, provider));
     if (reserved.existing) return { id: reserved.id, done: waitForReplay(input.userId, reserved.id) };
     row = reserved;
   } else {
@@ -367,4 +368,14 @@ export async function readAiJob(userId: string, id: string): Promise<AiJobView |
     result: hold ? { billing: { reservedCents: hold.cents } } : asRecord(row.result),
     error: row.error,
   };
+}
+
+/** Recover only drafts owned by this local API, leaving unrelated workers alone. */
+export async function recoverCharacterDraftJobs() {
+  const where = { kind: 'text', request: { path: ['purpose'], equals: CHARACTER_DRAFT_PURPOSE } };
+  const running = await prisma.aiJob.findMany({ where: { ...where, status: 'running' }, select: { id: true, userId: true } });
+  for (const row of running) await failContinuityJob(row.id, row.userId, 'Сервер перезапустился во время создания анкеты. Резерв возвращён.');
+  const waiting = await prisma.aiJob.findMany({ where: { ...where, status: 'queued' }, select: { id: true } });
+  for (const row of waiting) queued.add(row.id);
+  void pump();
 }

@@ -1,3 +1,4 @@
+import { CHARACTER_DRAFT_PURPOSE, CHARACTER_DRAFT_TOKENS, characterDraftContext, characterDraftMessages, parseCharacterDraft } from './characterDraft.js';
 import { z } from 'zod';
 
 import { getProjectAccess } from '../access.js';
@@ -18,6 +19,7 @@ export const completeSchema = z.object({
     'ask',
     'chapter-write',
     'character-create',
+    CHARACTER_DRAFT_PURPOSE,
     'item-create',
     'location-create',
     'chapter-check',
@@ -163,6 +165,7 @@ function messages(input: CompleteInput): ChatMessage[] {
 }
 
 export function validateComplete(input: CompleteInput): string | null {
+  if (input.purpose === CHARACTER_DRAFT_PURPOSE && (!input.projectId || !input.requestId || !input.instruction)) return 'Укажите проект и описание персонажа';
   if (input.purpose === continuityPurpose) {
     if (!input.projectId || !input.continuityMode) return 'Выберите книгу и режим проверки';
     return (input.selection || input.context).trim() ? null : 'Нечего проверять';
@@ -212,17 +215,25 @@ export function continuityReserveCents(input: CompleteInput, provider: Pick<Awai
   return Math.ceil(withMarkup(worstPrice, provider.chargeMultiplier) / 10_000);
 }
 
+export function characterDraftReserveCents(provider: Parameters<typeof continuityReserveCents>[1]) {
+  const promptTokens = 100_000;
+  const usage = { promptTokens, completionTokens: CHARACTER_DRAFT_TOKENS, totalTokens: promptTokens + CHARACTER_DRAFT_TOKENS, cacheHitTokens: 0, cacheMissTokens: promptTokens };
+  return Math.ceil(withMarkup(costUsdMicros(usage, { ...provider, inputMissUsdPerM: Math.max(provider.inputMissUsdPerM, provider.inputHitUsdPerM) }, true, provider.peakMultiplier), provider.chargeMultiplier) / 10_000);
+}
+
 /** Доводит текстовую генерацию и возвращает тот же ответ, что раньше отдавал один запрос. */
 export async function performComplete(userId: string, email: string, raw: unknown, continuityJobId?: string): Promise<Record<string, unknown>> {
   const input = completeSchema.parse(raw);
   const problem = validateComplete(input);
   if (problem) throw new AiHttpError(400, problem);
   const continuity = input.purpose === continuityPurpose;
-  if (continuity && !continuityJobId) throw new AiHttpError(409, 'Запустите проверку заново для резервирования оплаты.');
-  const provider = await refuseTextStart(userId, email, !continuity);
+  const characterDraft = input.purpose === CHARACTER_DRAFT_PURPOSE;
+  const reserved = continuity || characterDraft;
+  if (reserved && !continuityJobId) throw new AiHttpError(409, 'Запустите проверку заново для резервирования оплаты.');
+  const provider = await refuseTextStart(userId, email, !reserved);
   const status = await resolveAccountStatus(userId, email);
   const manuscript = input.selection || input.context;
-  if (continuity) {
+  if (reserved) {
     const role = input.projectId && await getProjectAccess(input.projectId, userId);
     if (!role || role === 'viewer') throw new AiHttpError(404, 'Книга не найдена');
   }
@@ -236,6 +247,7 @@ export async function performComplete(userId: string, email: string, raw: unknow
     const role = await getProjectAccess(input.projectId, userId);
     if (role) projectId = input.projectId;
   }
+  const draftContext = characterDraft ? await characterDraftContext(input.projectId!) : null;
   let apiKey: string;
   try {
     apiKey = openSecret(provider.keyCipher);
@@ -248,10 +260,10 @@ export async function performComplete(userId: string, email: string, raw: unknow
       baseUrl: provider.baseUrl,
       apiKey,
       model: provider.model,
-      messages: sources ? continuityMessages(sources) : messages(input),
-      maxTokens: continuity ? CONTINUITY_OUTPUT_TOKENS : input.purpose === 'world-table' ? 8000 : input.purpose === 'timeline-extract' ? 4500 : input.purpose === 'proofread' ? 1600 : CHECKS.has(input.purpose) || input.purpose === 'ask' ? 700 : input.purpose.endsWith('-create') ? 400 : 700,
+      messages: characterDraft ? characterDraftMessages(input.instruction, draftContext) : sources ? continuityMessages(sources) : messages(input),
+      maxTokens: characterDraft ? CHARACTER_DRAFT_TOKENS : continuity ? CONTINUITY_OUTPUT_TOKENS : input.purpose === 'world-table' ? 8000 : input.purpose === 'timeline-extract' ? 4500 : input.purpose === 'proofread' ? 1600 : CHECKS.has(input.purpose) || input.purpose === 'ask' ? 700 : input.purpose.endsWith('-create') ? 400 : 700,
       temperature: continuity ? 0 : input.purpose === 'world-table' || input.purpose === 'timeline-extract' || CHECKS.has(input.purpose) || input.purpose === 'ask' ? 0.2 : 0.8,
-      timeoutMs: continuity && world ? 120_000 : input.purpose === 'world-table' || input.purpose === 'timeline-extract' ? 120_000 : undefined,
+      timeoutMs: characterDraft ? 120_000 : continuity && world ? 120_000 : input.purpose === 'world-table' || input.purpose === 'timeline-extract' ? 120_000 : undefined,
     });
   } catch (err) {
     throw new AiHttpError(502, err instanceof Error ? err.message : 'DeepSeek не ответил');
@@ -277,6 +289,16 @@ export async function performComplete(userId: string, email: string, raw: unknow
       text: `Проверка противоречий завершена. Замечаний с источниками: ${review.issues.length}.`,
       continuity: { review, world: world && { included: world.evidence.length, available: world.available } },
     }, usage, since, limit);
+  }
+  if (characterDraft && continuityJobId) {
+    let draft;
+    try { draft = parseCharacterDraft(result.text); }
+    catch { console.error('[ai-job] CHARACTER_DRAFT_INVALID', { jobId: continuityJobId, projectId, userId }); throw new AiHttpError(502, 'ИИ вернул неполную анкету. Оплата возвращена. Попробуйте ещё раз.'); }
+    if (!result.usage.totalTokens) throw new AiHttpError(502, 'ИИ не вернул квитанцию. Оплата возвращена.');
+    const people = new Set(draftContext!.people.map(person => person.id));
+    if (draft.fatherId && !people.has(draft.fatherId)) draft.fatherId = null;
+    if (draft.motherId && !people.has(draft.motherId)) draft.motherId = null;
+    return finishContinuityJob(continuityJobId, userId, { text: 'Анкета персонажа готова', characterDraft: draft }, usage, since, limit);
   }
   const row = await recordUsage(usage);
   const account = await prisma.user.findUnique({ where: { id: userId }, select: { settings: true } });

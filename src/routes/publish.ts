@@ -1,5 +1,4 @@
 import { queueAutomaticTimelineAnalysis } from '../lib/timeline/schedule.js';
-import type { PublishAccount } from '@prisma/client';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 
@@ -17,7 +16,7 @@ import { countryBlocks } from '../lib/geo/request.js';
 import { createBoostyPost, identifyBoosty, loginBoosty, updateBoostyPost, uploadBoostyImage } from '../lib/publish/boostyClient.js';
 import { loginBoostyInteractive } from '../lib/publish/boostyLogin.js';
 import { boostyBlogSlug } from '../lib/publish/boostyPost.js';
-import { parseBoostySession, sessionFromJson, sessionJson, type BoostySession } from '../lib/publish/boostySession.js';
+import { boostyExpiryIso, parseBoostySession, sessionFromJson, sessionJson, type BoostySession } from '../lib/publish/boostySession.js';
 import { assertKitUrl, chapterHtml, isKitPlatform, kitPackage } from '../lib/publish/kit.js';
 import { plainSponsr, sponsrDocument, sponsrPostBody, type SponsrLevel, type SponsrProject } from '../lib/publish/sponsrClient.js';
 import { identifySponsr } from '../lib/publish/sponsrAuth.js';
@@ -27,7 +26,6 @@ import {
   authorTodaySessionJson,
   AuthorTodayChallenge,
   connectAuthorToday,
-  listAuthorTodayWorks,
   loginAuthorToday,
   readAuthorTodayChapter,
   type AuthorTodayIdentity,
@@ -37,9 +35,11 @@ import {
 import { connectLitnet, litnetSessionFromJson, litnetSessionJson, readLitnetChapter, saveLitnetChapter } from '../lib/publish/litnetClient.js';
 import { connectWattpad, loginWattpad, type WattpadIdentity } from '../lib/publish/wattpadClient.js';
 import { createTelegramInvite, telegramStatus } from '../lib/publish/telegramBotClient.js';
-import { checkPublishAccess } from '../lib/publish/accessCheck.js';
-import { accessError, isVaultPlatform, passwordLoginPlatforms, publicVaultPlatforms, serverVault, vaultBody } from '../lib/publish/vault.js';
-import { wattpadSessionFromJson, wattpadSessionJson } from '../lib/publish/wattpad.js';
+import { ExtensionTickets, browserPlatforms } from '../lib/publish/extensionTickets.js';
+import { connectionState } from '../lib/publish/connectionState.js';
+import { checkPublishAccess,markPublishVerified,markPublishFailure,requirePublishSession } from '../lib/publish/accessCheck.js';
+import { accessError, isVaultPlatform, passwordLoginPlatforms, publicVaultPlatforms, vaultBody } from '../lib/publish/vault.js';
+import { wattpadSessionJson } from '../lib/publish/wattpad.js';
 import { parseSponsrSess, sponsrSessionFromJson, sponsrSessionJson } from '../lib/publish/sponsrSession.js';
 import { chapterNotices, publishErrorNotice } from '../lib/notify/drafts.js';
 import { writeNotices } from '../lib/notify/deliver.js';
@@ -102,6 +102,7 @@ function accountCard(row: {
     levels: row.platform === 'sponsr' ? metaLevels(row.meta) : [],
     projects: row.platform === 'sponsr' || row.platform === 'author_today' || row.platform === 'litnet' || row.platform === 'wattpad' ? metaProjects(row.meta) : [],
     updatedAt: row.updatedAt.toISOString(),
+    access:connectionState(row.meta),
   };
 }
 
@@ -126,43 +127,8 @@ async function syncRemoteLinks(userId: string, platform: string, projects: Array
   return new Map(links.map((link) => [link.remoteId, link.projectId]));
 }
 
-async function refreshAuthorTodayWorks(row: PublishAccount): Promise<PublishAccount> {
-  if (row.platform !== 'author_today' || !row.secretCipher) return row;
-  try {
-    const session = authorTodaySessionFromJson(openSecret(row.secretCipher));
-    const listed = await listAuthorTodayWorks(session);
-    const previous = row.meta && typeof row.meta === 'object' && !Array.isArray(row.meta)
-      ? row.meta as Record<string, unknown>
-      : {};
-    const changed = listed.session.token !== session.token || listed.session.loginCookie !== session.loginCookie;
-    const updated = await prisma.publishAccount.update({
-      where: { id: row.id },
-      data: {
-        meta: toJson({ ...previous, projects: listed.works }),
-        ...(changed ? {
-          secretCipher: sealSecret(authorTodaySessionJson(listed.session)),
-          secretHint: secretHint(listed.session.token),
-        } : {}),
-      },
-    });
-    return updated;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : '';
-    if (!message.includes('Сессия Author.Today закончилась') && !message.includes('не узнал сессию')) return row;
-    const owner = await prisma.publishAccount.findUnique({ where: { id: row.id }, select: { userId: true } });
-    if (!owner) return row;
-    const creds = await savedPassword(owner.userId, 'author_today');
-    if (!creds) return row;
-    try {
-      return await storeAuthorToday(owner.userId, await loginAuthorToday(creds));
-    } catch {
-      return row;
-    }
-  }
-}
-
 async function storeAuthorToday(userId: string, identity: AuthorTodayIdentity) {
-  return prisma.publishAccount.upsert({
+  const row=await prisma.publishAccount.upsert({
     where: { userId_platform: { userId, platform: 'author_today' } },
     create: {
       userId,
@@ -179,6 +145,7 @@ async function storeAuthorToday(userId: string, identity: AuthorTodayIdentity) {
       meta: toJson({ projects: identity.works }),
     },
   });
+  return markPublishVerified(row,{},undefined,undefined,identity.session.expires);
 }
 
 async function storeWattpad(userId: string, identity: WattpadIdentity) {
@@ -189,7 +156,7 @@ async function storeWattpad(userId: string, identity: WattpadIdentity) {
   const previous = existing?.meta && typeof existing.meta === 'object' && !Array.isArray(existing.meta)
     ? existing.meta as Record<string, unknown>
     : {};
-  return prisma.publishAccount.upsert({
+  const row=await prisma.publishAccount.upsert({
     where: { userId_platform: { userId, platform: 'wattpad' } },
     create: {
       userId,
@@ -206,105 +173,7 @@ async function storeWattpad(userId: string, identity: WattpadIdentity) {
       meta: toJson({ ...previous, projects: identity.stories }),
     },
   });
-}
-
-async function savedPassword(userId: string, platform: string): Promise<{ login: string; password: string } | null> {
-  const vault = await prisma.publishVault.findUnique({
-    where: { userId_platform: { userId, platform } },
-  });
-  if (!vault) return null;
-  return serverVault(vault.loginSeal, vault.passwordSeal);
-}
-
-async function refreshLitnetBooks(row: PublishAccount): Promise<PublishAccount> {
-  if (row.platform !== 'litnet' || !row.secretCipher) return row;
-  try {
-    const token = litnetSessionFromJson(openSecret(row.secretCipher));
-    const identity = await connectLitnet(token);
-    const previous = row.meta && typeof row.meta === 'object' && !Array.isArray(row.meta)
-      ? row.meta as Record<string, unknown>
-      : {};
-    const updated = await prisma.publishAccount.update({
-      where: { id: row.id },
-      data: {
-        label: identity.user.name,
-        meta: toJson({ ...previous, projects: identity.books }),
-      },
-    });
-    return updated;
-  } catch {
-    return row;
-  }
-}
-
-async function refreshWattpadStories(row: PublishAccount): Promise<PublishAccount> {
-  if (row.platform !== 'wattpad' || !row.secretCipher) return row;
-  try {
-    const token = wattpadSessionFromJson(openSecret(row.secretCipher));
-    const identity = await connectWattpad(token);
-    const previous = row.meta && typeof row.meta === 'object' && !Array.isArray(row.meta)
-      ? row.meta as Record<string, unknown>
-      : {};
-    const updated = await prisma.publishAccount.update({
-      where: { id: row.id },
-      data: {
-        label: identity.user.name,
-        meta: toJson({ ...previous, projects: identity.stories }),
-      },
-    });
-    return updated;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : '';
-    if (!message.includes('не узнал сессию')) return row;
-    const owner = await prisma.publishAccount.findUnique({ where: { id: row.id }, select: { userId: true } });
-    if (!owner) return row;
-    const creds = await savedPassword(owner.userId, 'wattpad');
-    if (!creds) return row;
-    try {
-      return await storeWattpad(owner.userId, await loginWattpad(creds));
-    } catch {
-      return row;
-    }
-  }
-}
-
-async function refreshBoostySession(row: PublishAccount): Promise<PublishAccount> {
-  if (row.platform !== 'boosty' || !row.secretCipher) return row;
-  try {
-    const session = sessionFromJson(openSecret(row.secretCipher));
-    const identity = await identifyBoosty(session);
-    if (sessionJson(identity.session) === sessionJson(session)) return row;
-    const updated = await prisma.publishAccount.update({
-      where: { id: row.id },
-      data: {
-        label: identity.name || 'Boosty',
-        secretCipher: sealSecret(sessionJson(identity.session)),
-        secretHint: secretHint(identity.session.accessToken),
-      },
-    });
-    return updated;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : '';
-    if (!message.includes('не принял сессию') && !message.includes('не обновил сессию')) return row;
-    const owner = await prisma.publishAccount.findUnique({ where: { id: row.id }, select: { userId: true } });
-    if (!owner) return row;
-    const creds = await savedPassword(owner.userId, 'boosty');
-    if (!creds) return row;
-    try {
-      const identity = await loginBoosty(creds);
-      const updated = await prisma.publishAccount.update({
-        where: { id: row.id },
-        data: {
-          label: identity.name || 'Boosty',
-          secretCipher: sealSecret(sessionJson(identity.session)),
-          secretHint: secretHint(identity.session.accessToken),
-        },
-      });
-      return updated;
-    } catch {
-      return row;
-    }
-  }
+  return markPublishVerified(row);
 }
 
 async function present(row: {
@@ -335,6 +204,7 @@ async function publishSponsrSession(userId: string, meta: unknown, secret: strin
   html: string;
   notify: boolean;
 }) {
+  const verified=await requirePublishSession(userId,'sponsr');secret=openSecret(verified.secretCipher);meta=verified.meta;
   const session = sponsrSessionFromJson(secret);
   const projects = metaProjects(meta);
   const remoteId = input.remoteId ?? (projects.length === 1 ? projects[0]?.id : 0);
@@ -384,6 +254,7 @@ async function saveAuthorTodayFromAccount(userId: string, secret: string, input:
 }
 
 async function publishAuthorTodayChapter(userId: string, secret: string, projectId: string, title: string, html: string, remoteChapterId?: number) {
+  secret=openSecret((await requirePublishSession(userId,'author_today')).secretCipher);
   const links = await prisma.publishLink.findMany({
     where: { userId, platform: 'author_today', projectId },
     select: { remoteId: true },
@@ -403,6 +274,7 @@ async function publishAuthorTodayChapter(userId: string, secret: string, project
 }
 
 async function publishLitnetChapter(secret: string, projectId: string, userId: string, title: string, html: string, remoteChapterId?: number) {
+  secret=(await requirePublishSession(userId,'litnet')).secretCipher;
   const links = await prisma.publishLink.findMany({
     where: { userId, platform: 'litnet', projectId },
     select: { remoteId: true },
@@ -549,13 +421,54 @@ export const publishRoutes: FastifyPluginAsync = async (app) => {
   app.addContentTypeParser(/^image\/(jpeg|png|webp|gif)$/i, { parseAs: 'buffer', bodyLimit: 8 * 1024 * 1024 }, (_req, body, done) => {
     done(null, body);
   });
+  const extensionTickets = new ExtensionTickets();
+  app.post('/api/publish/extension/request', async (req, reply) => {
+    app.requireAuth(req);
+    reply.header('cache-control', 'no-store');
+    const parsed = z.object({ platform: z.enum(browserPlatforms) }).strict().safeParse(req.body);
+    if (!parsed.success) return reply.status(400).send({ error: 'Выберите площадку.' });
+    try {
+      const request = extensionTickets.issue(req.user!.id, parsed.data.platform, req.headers.origin ?? '');
+      return { ...request, account: { name: req.user!.name, email: req.user!.email } };
+    } catch (error) {
+      return reply.status(400).send({ error: error instanceof Error ? error.message : 'Не удалось начать подключение.' });
+    }
+  });
+  app.post('/api/publish/extension/complete', { bodyLimit: 24_000 }, async (req, reply) => {
+    app.requireAuth(req);
+    reply.header('cache-control', 'no-store');
+    const parsed = z.object({ ticket: z.string().regex(/^[a-f0-9]{64}$/), platform: z.enum(browserPlatforms), paste: z.string().min(1).max(20_000) }).strict().safeParse(req.body);
+    if (!parsed.success) return reply.status(400).send({ error: 'Некорректный запрос расширения.' });
+    const { ticket, platform, paste } = parsed.data;
+    try {
+      extensionTickets.consume(ticket, req.user!.id, platform, req.headers.origin ?? '');
+    } catch {
+      app.log.warn({ event: 'PUBLISH_EXTENSION_TICKET_REJECTED', userId: req.user!.id, platform }, 'Подключение отклонено');
+      return reply.status(409).send({ error: 'Запрос истёк или аккаунт изменился. Начните подключение заново.' });
+    }
+    try {
+      let result;
+      if (platform === 'boosty') result = await storeBoostySession(req.user!.id, parseBoostySession(paste));
+      else if (platform === 'sponsr') result = await storeSponsrSession(req.user!.id, parseSponsrSess(paste));
+      else if (platform === 'author_today') result = { account: await present(await storeAuthorToday(req.user!.id, await connectAuthorToday(paste))) };
+      else if (platform === 'wattpad') result = { account: await present(await storeWattpad(req.user!.id, await connectWattpad(paste))) };
+      else result = { account: await present(await storeLitnetSession(req.user!.id, paste)) };
+      // Only redacted account data leaves this handler. No tokens in logs or responses.
+      app.log.info({ event: 'PUBLISH_EXTENSION_CONNECTED', userId: req.user!.id, platform }, 'Площадка подключена');
+      return result;
+    } catch {
+      app.log.warn({ event: 'PUBLISH_EXTENSION_VALIDATION_FAILED', userId: req.user!.id, platform }, 'Площадка не подтвердила сессию');
+      return reply.status(400).send({ error: 'Площадка не приняла сессию. Завершите вход на её сайте и повторите подключение. Проверка в браузере может не разрешать работу с сервера.' });
+    }
+  });
+
   app.get('/api/publish/accounts', async (req) => {
     app.requireAuth(req);
     const rows = await prisma.publishAccount.findMany({
       where: { userId: req.user!.id },
       orderBy: { platform: 'asc' },
     });
-    const fresh = await Promise.all(rows.map(async (row) => refreshBoostySession(await refreshWattpadStories(await refreshLitnetBooks(await refreshAuthorTodayWorks(row))))));
+    const fresh=rows;
     const vaults = await prisma.publishVault.findMany({
       where: { userId: req.user!.id },
       select: { platform: true, loginSeal: true, passwordSeal: true },
@@ -604,6 +517,8 @@ export const publishRoutes: FastifyPluginAsync = async (app) => {
     return { loginSeal: row.loginSeal, passwordSeal: row.passwordSeal };
   });
 
+  app.delete<{Params:{platform:string}}>('/api/publish/vault/:platform',async(req,reply)=>{app.requireAuth(req);if(!isVaultPlatform(req.params.platform))return reply.status(404).send({error:'Площадка не найдена'});await prisma.publishVault.deleteMany({where:{userId:req.user!.id,platform:req.params.platform}});return {ok:true};});
+
   app.post('/api/publish/access', async (req, reply) => {
     app.requireAuth(req);
     const parsed = z.object({ platform: z.string() }).safeParse(req.body);
@@ -627,7 +542,7 @@ export const publishRoutes: FastifyPluginAsync = async (app) => {
       chatId: z.string().max(40).optional(),
     }).safeParse(req.body);
     if (!parsed.success) return reply.status(400).send({ error: 'Проверьте поля площадки' });
-    let connection: ReturnType<typeof connectionOf>;
+    let connection: {label: string; secret: string; meta: Record<string, unknown>};
     try {
       connection = connectionOf(parsed.data);
     } catch (err) {
@@ -675,7 +590,7 @@ export const publishRoutes: FastifyPluginAsync = async (app) => {
       select: { id: true },
     });
     if (!row) return reply.status(404).send({ error: 'Площадка не найдена' });
-    await prisma.publishAccount.delete({ where: { id: row.id } });
+    await prisma.$transaction(async tx=>{const account=await tx.publishAccount.findUniqueOrThrow({where:{id:row.id},select:{platform:true}});await tx.publishVault.deleteMany({where:{userId:req.user!.id,platform:account.platform}});await tx.publishAccount.delete({where:{id:row.id}});});
     return { ok: true as const };
   });
 
@@ -740,7 +655,7 @@ export const publishRoutes: FastifyPluginAsync = async (app) => {
         meta: toJson({ bookUrl }),
       },
     });
-    return { account: await present(row) };
+    return { account: await present(await markPublishVerified(row, {}, undefined, undefined, boostyExpiryIso(identity.session))) };
   }
 
   async function storeSponsrSession(userId: string, sess: string) {
@@ -762,7 +677,7 @@ export const publishRoutes: FastifyPluginAsync = async (app) => {
         meta: toJson({ projects: identity.projects }),
       },
     });
-    return { account: await present(row) };
+    return { account: await present(await markPublishVerified(row)) };
   }
 
   app.post('/api/publish/sponsr/session', async (req, reply) => {
@@ -800,9 +715,7 @@ export const publishRoutes: FastifyPluginAsync = async (app) => {
   });
 
   async function openBoosty(userId: string) {
-    const account = await prisma.publishAccount.findUnique({
-      where: { userId_platform: { userId, platform: 'boosty' } },
-    });
+    const account=await requirePublishSession(userId,'boosty');
     if (!account?.secretCipher) throw new Error('Сначала подключите Boosty');
     return {
       account,
@@ -1090,7 +1003,7 @@ export const publishRoutes: FastifyPluginAsync = async (app) => {
         const sent = await publishAuthorTodayChapter(userId, secret, chapter.projectId, chapter.title, chapterHtml(chapter.content), chapterOnly);
         await write({ platform: 'author_today', status: 'ok', remoteId: String(sent.id), remoteUrl: sent.url });
       } catch (err) {
-        await write({ platform: 'author_today', status: 'error', error: failureText(err) });
+        await markPublishFailure(userId,'author_today',err);await write({ platform: 'author_today', status: 'error', error: failureText(err) });
       }
     }
 
@@ -1382,23 +1295,19 @@ export const publishRoutes: FastifyPluginAsync = async (app) => {
 
   app.post('/api/publish/author-today/password', async (req, reply) => acceptPassword(req, reply, 'author_today'));
 
-  app.post('/api/publish/litnet/session', async (req, reply) => {
-    app.requireAuth(req);
-    const parsed = z.object({ paste: z.string().max(20_000) }).safeParse(req.body);
-    if (!parsed.success) return reply.status(400).send({ error: 'Вставьте cookie _internal_access_token' });
-    try {
-      const identity = await connectLitnet(parsed.data.paste);
+  async function storeLitnetSession(userId: string, paste: string) {
+      const identity = await connectLitnet(paste);
       const existing = await prisma.publishAccount.findUnique({
-        where: { userId_platform: { userId: req.user!.id, platform: 'litnet' } },
+        where: { userId_platform: { userId: userId, platform: 'litnet' } },
         select: { meta: true },
       });
       const previous = existing?.meta && typeof existing.meta === 'object' && !Array.isArray(existing.meta)
         ? existing.meta as Record<string, unknown>
         : {};
       const row = await prisma.publishAccount.upsert({
-        where: { userId_platform: { userId: req.user!.id, platform: 'litnet' } },
+        where: { userId_platform: { userId: userId, platform: 'litnet' } },
         create: {
-          userId: req.user!.id,
+          userId: userId,
           platform: 'litnet',
           label: identity.user.name,
           secretCipher: sealSecret(litnetSessionJson(identity.token)),
@@ -1412,7 +1321,15 @@ export const publishRoutes: FastifyPluginAsync = async (app) => {
           meta: toJson({ ...previous, projects: identity.books }),
         },
       });
-      return { account: await present(row) };
+      return markPublishVerified(row);
+  }
+
+  app.post('/api/publish/litnet/session', async (req, reply) => {
+    app.requireAuth(req);
+    const parsed = z.object({ paste: z.string().max(20_000) }).safeParse(req.body);
+    if (!parsed.success) return reply.status(400).send({ error: 'Вставьте cookie _internal_access_token' });
+    try {
+      return { account: await present(await storeLitnetSession(req.user!.id, parsed.data.paste)) };
     } catch (err) {
       return reply.status(400).send({ error: err instanceof Error ? err.message : 'Литнет не принял сессию' });
     }
@@ -1489,7 +1406,7 @@ export const publishRoutes: FastifyPluginAsync = async (app) => {
           meta: toJson({ ...previous, projects: identity.stories }),
         },
       });
-      return { account: await present(row) };
+      return { account: await present(await markPublishVerified(row)) };
     } catch (err) {
       return reply.status(400).send({ error: err instanceof Error ? err.message : 'Wattpad не принял сессию' });
     }
