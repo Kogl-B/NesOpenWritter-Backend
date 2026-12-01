@@ -632,7 +632,10 @@ export async function parseManuscript(
   } else if (format === "md" || format === "markdown") {
     const root = parseDocument(
       new MarkdownIt({ html: true, linkify: false })
-        .use(footnote)
+        // markdown-it 15 ships its own parser types; the plugin declaration still
+        // references @types/markdown-it 14. Its runtime contract is covered by
+        // native footnote round-trip tests; adapt only this external boundary.
+        .use(footnote as unknown as (parser: InstanceType<typeof MarkdownIt>) => void)
         .render(decodeText(buffer, warnings)),
     );
     collect(root, "");
