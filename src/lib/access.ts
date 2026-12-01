@@ -8,11 +8,12 @@ export async function getProjectAccess(projectId: string, userId: string): Promi
   const project = await prisma.project.findUnique({
     where: { id: projectId },
     select: {
-      ownerId: true,
+      ownerId: true, deletedAt: true,
       ProjectCollaborator: members,
-      universe: { select: { ownerId: true, ProjectCollaborator: members } },
+      universe: { select: { ownerId: true, deletedAt: true, ProjectCollaborator: members } },
     },
   });
+  if (project?.deletedAt || project?.universe?.deletedAt) return null;
   const scope = project?.universe ?? project;
   if (!scope) return null;
   if (scope.ownerId === userId) return 'owner';

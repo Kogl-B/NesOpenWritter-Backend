@@ -1,3 +1,4 @@
+import {assertUserSystemWrite} from './defaultSystemPolicy.js';
 import { PrismaClient } from '@prisma/client';
 import { env } from './env.js';
 import { requestContext, trackDbQuery } from './metrics.js';
@@ -17,6 +18,7 @@ const base = new PrismaClient({
 export const prisma = base.$extends({
   query: {
     $allOperations: async ({ model, operation, args, query }) => {
+      if(['create','createMany','update','updateMany','upsert','delete','deleteMany'].includes(operation)) assertUserSystemWrite(args);
       const start = performance.now();
       const result = await query(args);
       const ms = performance.now() - start;

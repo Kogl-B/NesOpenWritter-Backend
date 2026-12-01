@@ -5,8 +5,6 @@ import { prisma } from '../lib/prisma.js';
 import { assertProjectOwnership } from '../lib/access.js';
 import { isGdriveConfigured, getAuthUrl, exchangeCodeAndSave, getValidAccessToken, uploadBackup, listBackups, downloadFile } from '../lib/gdrive.js';
 import { exportProjectFull, restoreProjectFull, type ProjectBackup } from '../lib/projectTransfer.js';
-import { getUserPlan, getUsageInfo } from './account.js';
-import { getTier } from '../lib/tiers.js';
 import { browserOrigins, env } from '../lib/env.js';
 import { driveOAuthAgeSeconds, driveReturnOrigin, newDriveOAuth, readDriveOAuth } from '../lib/driveOAuth.js';
 
@@ -135,16 +133,6 @@ export const integrationRoutes: FastifyPluginAsync = async (app) => {
   app.post('/api/projects/restore/gdrive', async (req, reply) => {
     app.requireAuth(req);
     const input = restoreSchema.parse(req.body);
-    // Лимит проектов тарифа действует и на восстановление
-    const tier = getTier(await getUserPlan(req.user!.id));
-    if (tier.projectLimit != null) {
-      const usage = await getUsageInfo(req.user!.id);
-      if (usage.projects.used >= tier.projectLimit) {
-        return reply.status(403).send({
-          error: `Достигнут лимит тарифа «${tier.name}»: ${tier.projectLimit} проектов. Освободите слот или смените тариф, затем повторите восстановление.`,
-        });
-      }
-    }
     let backup: ProjectBackup;
     try {
       const raw = await downloadFile(req.user!.id, input.fileId);

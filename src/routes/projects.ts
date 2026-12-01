@@ -1,3 +1,5 @@
+import {assertBookQuota}from'../lib/bookQuota.js';
+import { trashProject } from '../lib/projectTrash.js';
 import { projectTransaction } from '../lib/projectTransaction.js';
 import { settingsRecord, splitBookSettings, universeProjectId } from '../lib/universe.js';
 import type { FastifyPluginAsync } from 'fastify';
@@ -5,8 +7,6 @@ import { z } from 'zod';
 
 import { prisma } from '../lib/prisma.js';
 import { catalogCyclePatch } from '../lib/bookCycles.js';
-import { getUserPlan } from './account.js';
-import { getTier } from '../lib/tiers.js';
 import { getProjectAccess, toJson } from '../lib/access.js';
 import { timelineSettingsSchema, validTimelineStart } from '../lib/timeline/date.js';
 import { mergeWorldTablePhotos } from '../lib/ai/place.js';
@@ -63,14 +63,14 @@ export const projectRoutes: FastifyPluginAsync = async (app) => {
     // собственные + проекты, куда пользователя пригласили коллаборатором
     const projects = await prisma.project.findMany({
       where: {
-        universeId: null,
+        universeId: null, deletedAt: null,
         OR: [
           { ownerId: req.user!.id },
           { ProjectCollaborator: { some: { userId: req.user!.id, status: 'active' } } },
         ],
       },
       orderBy: { updatedAt: 'desc' },
-      include: { _count: { select: { books: true } } },
+      include: { _count: { select: { books: { where: { deletedAt: null } } } } },
     });
     // роль текущего пользователя в каждом проекте (для read-only режима Читателя)
     const collabs = await prisma.projectCollaborator.findMany({
@@ -96,17 +96,9 @@ export const projectRoutes: FastifyPluginAsync = async (app) => {
       if (chronology.calendarId) return reply.status(400).send({ error: 'Сначала создайте календарь в книге.' });
       input.settings.timelineAnalysis = chronology;
     }
-    // Лимит проектов по тарифу подписки пользователя (tiers.ts); null = безлимит
-    const tier = getTier(await getUserPlan(req.user!.id));
-    if (tier.projectLimit != null) {
-      const owned = await prisma.project.count({ where: { ownerId: req.user!.id, universeId: null } });
-      if (owned >= tier.projectLimit) {
-        return reply.status(403).send({
-          error: `Достигнут лимит тарифа «${tier.name}»: ${tier.projectLimit} проектов. Освободите слот (удалите проект) или смените тариф в личном кабинете.`,
-        });
-      }
-    }
-    const project = await prisma.project.create({
+    const project = await prisma.$transaction(async tx => {
+      await assertBookQuota(tx,req.user!.id,{projects:1,books:1});
+      return tx.project.create({
       data: {
         ownerId: req.user!.id,
         name: input.name,
@@ -114,6 +106,7 @@ export const projectRoutes: FastifyPluginAsync = async (app) => {
         description: input.description ?? null,
         settings: toJson(settingsRecord(withoutPrivateWorldData(input.settings))),
       },
+    });
     });
     return reply.status(201).send({ project });
   });
@@ -146,14 +139,14 @@ export const projectRoutes: FastifyPluginAsync = async (app) => {
       where: { id: universeId },
       select: {
         id: true, name: true, universeName: true, settings: true,
-        books: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, name: true, settings: true } },
+        books: { where: { deletedAt: null }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, name: true, settings: true } },
       },
     });
     if (!universe) return reply.status(404).send({ error: 'Проект не найден' });
     return {
       id: universe.id, name: universe.universeName ?? universe.name,
       books: [universe, ...universe.books].map(({ id, name, settings }) => ({
-        id, name, structure: settingsRecord(settings).structure === 'chapters' ? 'chapters' : 'chapters-scenes',
+        id, name, cover: typeof settingsRecord(settings).cover === 'string' ? settingsRecord(settings).cover : '', structure: settingsRecord(settings).structure === 'chapters' ? 'chapters' : 'chapters-scenes',
       })),
     };
   });
@@ -168,12 +161,17 @@ export const projectRoutes: FastifyPluginAsync = async (app) => {
       name: z.string().trim().min(1).max(200),
       structure: z.enum(['chapters-scenes', 'chapters']).default('chapters-scenes'),
     }).parse(req.body);
-    const book = await prisma.project.create({
+    const book = await prisma.$transaction(async tx => {
+      await assertBookQuota(tx,req.user!.id);
+      const parent=await tx.project.findFirst({where:{id:requested.universeId??requested.id,ownerId:req.user!.id,deletedAt:null}});
+      if(!parent)throw Object.assign(new Error("Вселенная не найдена"),{statusCode:404});
+      return tx.project.create({
       data: {
         ownerId: req.user!.id, universeId: requested.universeId ?? requested.id,
         name: input.name, settings: { structure: input.structure },
       },
       select: { id: true, name: true },
+    });
     });
     return reply.status(201).send({ book });
   });
@@ -485,14 +483,7 @@ export const projectRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.delete<{ Params: { id: string } }>('/api/projects/:id', async (req, reply) => {
-    const owned = await prisma.project.findFirst({
-      where: { id: req.params.id, ownerId: req.user!.id }, select: { _count: { select: { books: true } } },
-    });
-    if (owned?._count.books) return reply.status(409).send({ error: 'В проекте есть другие книги. Сначала удалите их.' });
-    const result = await prisma.project.deleteMany({
-      where: { id: req.params.id, ownerId: req.user!.id },
-    });
-    if (result.count === 0) return reply.status(404).send({ error: 'Project not found' });
+    if (!await trashProject(req.params.id, req.user!.id)) return reply.code(404).send({ error: 'Проект не найден' });
     return reply.status(204).send();
   });
 };

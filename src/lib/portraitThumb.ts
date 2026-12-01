@@ -52,14 +52,14 @@ async function readOriginal(url: string): Promise<Buffer | null> {
   return Buffer.concat(parts, received);
 }
 
-export async function thumbnailForPortrait(source: string, storageBase?: string): Promise<Buffer | null> {
+export async function thumbnailForPortrait(source: string, storageBase?: string, frame = {width:size,height:size,fit:'cover' as 'cover'|'inside'}): Promise<Buffer | null> {
   const encoded = source.length <= maxInlineLength
     ? /^data:image\/(?:png|jpeg|webp|gif|avif);base64,([A-Za-z0-9+/]+=*)$/i.exec(source)?.[1]
     : undefined;
   const url = encoded ? null : portraitStorageUrl(source, storageBase);
   if (!encoded && !url) return null;
 
-  const key = url ?? createHash('sha256').update(encoded!).digest('hex');
+  const key = `${frame.width}x${frame.height}:${frame.fit}:` + (url ?? createHash('sha256').update(encoded!).digest('hex'));
   const saved = cache.get(key);
   if (saved) {
     cache.delete(key);
@@ -83,7 +83,7 @@ export async function thumbnailForPortrait(source: string, storageBase?: string)
             const raster = sharp(bytes, { limitInputPixels: 25_000_000 });
             const { format } = await raster.metadata();
             if (format && ['png', 'jpeg', 'webp', 'gif', 'heif'].includes(format)) {
-              image = await raster.rotate().resize(size, size, { fit: 'cover', withoutEnlargement: true })
+              image = await raster.rotate().resize(frame.width, frame.height, { fit: frame.fit, withoutEnlargement: true })
                 .webp({ quality: 75 }).toBuffer();
             }
           }

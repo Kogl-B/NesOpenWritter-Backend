@@ -3,12 +3,12 @@ import { prisma } from './prisma.js';
 const sharedSections = new Set([
   'character-positions', 'character-relations', 'characters', 'collaborators', 'genealogy', 'items',
   'locations', 'events', 'map-drawings', 'map-elements', 'calendars', 'calculators', 'economy', 'rpg',
-  'investigation', 'knowledge', 'snapshots', 'tag-links', 'tags', 'traits', 'wiki', 'wikibooks', 'world-facts', 'world-inbox', 'world-tables', 'manuscript-directory',
+  'system-workbench', 'investigation', 'knowledge', 'snapshots', 'tag-links', 'tags', 'traits', 'wiki', 'wikibooks', 'world-facts', 'world-inbox', 'world-tables', 'manuscript-directory',
 ]);
 
 const sharedSettings = new Set([
   'worldTables', 'worldLayout', 'worldLaws', 'worldBlocks', 'worldNotes', 'worldCanvas', 'worldDesk', 'worldDeskLayout',
-  'worldInbox', 'worldFacts', 'worldLooks', 'characterMarks', 'systemModules', 'rpgGear', 'economyMarket', 'calendar',
+  'systemWorldMinute', 'worldInbox', 'worldFacts', 'worldLooks', 'characterMarks', 'systemPages', 'systemModules', 'rpgGear', 'economyMarket', 'calendar',
 ]);
 
 export function isUniverseSection(section: string) {

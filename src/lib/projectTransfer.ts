@@ -1,3 +1,4 @@
+import {assertBookQuota}from'./bookQuota.js';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 
@@ -243,6 +244,7 @@ export async function restoreProjectFull(
 
   const created = await prisma.$transaction(
     async (tx: Tx) => {
+    await assertBookQuota(tx,ownerId,{projects:1,books:1});
     const project = await tx.project.create({
       data: {
         ownerId,

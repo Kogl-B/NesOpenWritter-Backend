@@ -1,3 +1,4 @@
+import { readLiveEffects } from './systemWorkbench.js';
 import { universeProjectId } from '../lib/universe.js';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
@@ -151,10 +152,12 @@ export const calculatorRoutes: FastifyPluginAsync = async (app) => {
         }),
       ]);
       const byId = new Map(sums.map((row) => [row.calculatorId, row._sum.delta ?? 0]));
+      const effects = await readLiveEffects(req.params.projectId, req.params.characterId);
       return {
-        balances: calculators.map((calc) => ({
+        balances: calculators.map((calc, index) => ({
           ...calc,
           balance: byId.get(calc.id) ?? 0,
+          ...(index === 0 ? { effects } : {}),
         })),
         history: history.map((row) => ({
           id: row.id,

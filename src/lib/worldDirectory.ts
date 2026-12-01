@@ -88,6 +88,7 @@ export function directoryFieldVisible(
 
 interface DirectoryReader {
   chapterId: string;
+  bookId?: string;
   isBlocked: (id: string) => boolean;
 }
 
@@ -109,10 +110,10 @@ export async function directoryCard(
   const positions = new Map<string, ReadingPosition>();
   let source: ReadingPosition | undefined;
   if (reader && requiredChapters.length) {
-    const current = await prisma.chapter.findFirst({ where: { id: reader.chapterId, projectId }, select });
+    const current = await prisma.chapter.findFirst({ where: { id: reader.chapterId, projectId: reader.bookId ?? projectId }, select });
     const rootId = current?.kind === 'scene' && current.parentId ? current.parentId : current?.id;
     const chapters = await prisma.chapter.findMany({
-      where: { projectId, id: { in: [...new Set([...requiredChapters, ...(rootId ? [rootId] : [])])] }, kind: 'chapter' }, select,
+      where: { projectId: reader.bookId ?? projectId, id: { in: [...new Set([...requiredChapters, ...(rootId ? [rootId] : [])])] }, kind: 'chapter' }, select,
     });
     for (const chapter of chapters) {
       if (!chapterIsHidden(chapter.metadata) && !reader.isBlocked(chapter.id)) positions.set(chapter.id, chapter);

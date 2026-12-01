@@ -32,6 +32,7 @@ export async function snapshotRoutes(app: FastifyInstance) {
       const snapshots = await prisma.worldSnapshot.findMany({
         where: {
           projectId: req.params.projectId,
+          OR: [{description:null},{description:{not:'История листа персонажа'}}],
           ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
         },
         select: {

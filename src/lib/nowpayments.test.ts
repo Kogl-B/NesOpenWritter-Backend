@@ -9,6 +9,9 @@ import {
 } from './nowpayments.js';
 
 describe('nowpayments', () => {
+  it('не зачисляет недоплату целиком даже при статусе finished', () => {
+    assert.equal(creditedCents(1000, 'finished', 0.5, 1), 500);
+  });
   it('остаётся выключенной, пока флаг не равен true', () => {
     const prev = process.env.CRYPTO_PAYMENTS_ENABLED;
     delete process.env.CRYPTO_PAYMENTS_ENABLED;
@@ -57,7 +60,8 @@ describe('nowpayments', () => {
   });
 
   it('зачисляет весь счёт на finished и долю на partially_paid', () => {
-    assert.equal(creditedCents(1000, 'finished'), 1000);
+    assert.equal(creditedCents(1000, 'finished', 1, 1), 1000);
+    assert.equal(creditedCents(1000, 'finished'), null);
     assert.equal(creditedCents(1000, 'partially_paid', 0.5, 1), 500);
     assert.equal(creditedCents(1000, 'partially_paid', 2, 1), 1000);
     assert.equal(creditedCents(1000, 'partially_paid', 0, 1), 0);

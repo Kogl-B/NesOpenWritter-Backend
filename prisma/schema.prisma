@@ -17,6 +17,7 @@ datasource db {
 // ---------------------------------------------------------------------------
 
 model User {
+  worldCanvasRevisions WorldCanvasRevision[]
   collaborations   ProjectCollaborator[]
   id               String                @id @default(cuid())
   email            String                @unique
@@ -44,6 +45,9 @@ model User {
   integrations UserIntegration[]
   dictionaryEntries DictionaryEntry[]
   cryptoPayments CryptoPayment[]
+  paymentOrders PaymentOrder[]
+  boostyDiscord BoostyDiscordLink?
+  boostyDiscordFlows BoostyDiscordFlow[]
   blogPosts    BlogPost[]
   blogProfile  BlogProfile?
   blogGoals BlogGoal[]
@@ -438,6 +442,102 @@ model CryptoPayment {
   @@map("crypto_payments")
 }
 
+/// Внешние платежи: назначение и цена фиксируются до перехода к оплате.
+model PaymentOrder {
+  id                String   @id @default(cuid())
+  userId            String
+  requestId         String
+  provider          String
+  purpose           String
+  currency          String
+  amountCents       Int
+  targetCents       Int
+  plan              String?
+  months            Int      @default(1)
+  status            String   @default("pending")
+  providerId        String?
+  paymentReference  String?
+  invoiceUrl        String?
+  bankDetails       Json?
+  priceQuote        Json?
+  creditedCents     Int      @default(0)
+  appliedAt         DateTime?
+  reversedAt        DateTime?
+  reviewedBy        String?
+  reviewNote        String   @default("")
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, requestId])
+  @@unique([provider, paymentReference])
+  @@index([userId, createdAt])
+  @@index([provider, status, createdAt])
+  @@map("payment_orders")
+}
+
+/// Публичные реквизиты получателя. Пустой список отключает прямой перевод.
+model PaymentSettings {
+  id        String   @id @default("main")
+  accounts  Json     @default("[]")
+  updatedAt DateTime @updatedAt
+  @@map("payment_settings")
+}
+
+model BoostyDiscordConfig {
+  id                 String   @id @default("main")
+  enabled            Boolean  @default(false)
+  guildId            String   @default("")
+  clientId           String   @default("")
+  clientSecretCipher String   @default("")
+  roles              Json     @default("[]")
+  boostyUrl          String   @default("")
+  sourceWebhookId    String?
+  webhookName        String   @default("")
+  revision           Int      @default(1)
+  updatedAt          DateTime @updatedAt
+  @@map("boosty_discord_config")
+}
+
+/// Проверенное право доступа, отдельно от денежных платежей.
+model BoostyDiscordLink {
+  userId         String   @id
+  discordId      String   @unique
+  displayName    String
+  tokenCipher    String
+  clientId       String
+  configRevision Int      @default(0)
+  status         String   @default("pending")
+  plan           String?
+  verifiedAt     DateTime?
+  validUntil     DateTime?
+  nextCheckAt    DateTime @default(now())
+  lastAttemptAt  DateTime?
+  syncId         String?
+  syncUntil      DateTime?
+  lastError      String   @default("")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([status, nextCheckAt])
+  @@map("boosty_discord_links")
+}
+
+model BoostyDiscordFlow {
+  stateHash      String   @id
+  userId         String
+  sessionId      String
+  configRevision Int
+  redirectUri    String
+  claimedAt      DateTime?
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("boosty_discord_flows")
+}
+
 /// Внешние интеграции пользователя (Google Drive и т.п.)
 model UserIntegration {
   id           String    @id @default(cuid())
@@ -527,6 +627,8 @@ model Verification {
 // ---------------------------------------------------------------------------
 
 model Project {
+  deletedAt DateTime?
+  worldCanvasRevisions WorldCanvasRevision[]
   id          String   @id @default(cuid())
   ownerId     String
   name        String
@@ -1889,4 +1991,19 @@ model ProfileAvatarPhoto {
 
   @@index([userId, createdAt, id])
   @@map("profile_avatar_photos")
+}
+
+model WorldCanvasRevision {
+  id String @id @default(cuid())
+  projectId String
+  actorId String?
+  createdAt DateTime @default(now())
+  label String
+  hash String
+  sizeBytes Int
+  data Bytes
+  project Project @relation(fields:[projectId],references:[id],onDelete:Cascade)
+  actor User? @relation(fields:[actorId],references:[id],onDelete:SetNull)
+  @@index([projectId,createdAt])
+  @@map("world_canvas_revisions")
 }

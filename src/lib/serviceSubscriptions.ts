@@ -2,22 +2,33 @@ import type { prisma } from './prisma.js';
 import { DEFAULT_TIER, getTier, type TierId } from './tiers.js';
 import { nextSubscriptionMonth } from './subscriptionPeriod.js';
 import { lockWallets, WALLET_DEBT_ERROR } from './wallet.js';
+import { activeExternal, DISCORD_CACHE_PREFIX, tierRank } from './discordSubscriptionPolicy.js';
 
-type PlanReader = Pick<typeof prisma, 'user' | 'walletOperation'>;
+type PlanReader = Pick<typeof prisma, 'user' | 'walletOperation' | 'boostyDiscordConfig' | 'boostyDiscordLink'>;
+
+export async function paidServiceAccess(db: Pick<PlanReader, 'walletOperation'>, userId: string, now = new Date()) {
+  const receipts = await db.walletOperation.findMany({
+    where: { userId, kind: 'service-plan', expiresAt: { gt: now }, NOT: { requestId: { startsWith: DISCORD_CACHE_PREFIX } } },
+    orderBy: { expiresAt: 'desc' },
+    select: { plan: true, expiresAt: true },
+  });
+  const receipt = receipts.filter(row => row.plan && tierRank(row.plan) > 0).sort((a, b) => tierRank(b.plan) - tierRank(a.plan))[0];
+  return receipt?.expiresAt && receipt.plan
+    ? { plan: getTier(receipt.plan).id, expiresAt: receipt.expiresAt }
+    : { plan: DEFAULT_TIER, expiresAt: null };
+}
 
 export async function serviceAccess(db: PlanReader, userId: string, now = new Date()) {
-  const user = await db.user.findUnique({ where: { id: userId }, select: { plan: true } });
-  const tier = getTier(user?.plan);
-  if (!tier.priceByn) return { plan: DEFAULT_TIER, expiresAt: null };
-
-  const receipt = await db.walletOperation.findFirst({
-    where: { userId, plan: tier.id, kind: 'service-plan', expiresAt: { gt: now } },
-    orderBy: { expiresAt: 'desc' },
-    select: { expiresAt: true },
-  });
-  return receipt?.expiresAt
-    ? { plan: tier.id, expiresAt: receipt.expiresAt }
-    : { plan: DEFAULT_TIER, expiresAt: null };
+  const [paid, link, config] = await Promise.all([
+    paidServiceAccess(db, userId, now), db.boostyDiscordLink.findUnique({ where: { userId } }),
+    db.boostyDiscordConfig.findUnique({ where: { id: 'main' }, select: { enabled: true, revision: true } }),
+  ]);
+  if (activeExternal(link, config, now) && tierRank(link!.plan) > tierRank(paid.plan)) {
+    return { plan: getTier(link!.plan).id, expiresAt: null, source: 'boosty_discord' as const,
+      verifiedUntil: link!.validUntil, paidPlan: paid.plan, paidExpiresAt: paid.expiresAt };
+  }
+  return { ...paid, source: paid.expiresAt ? 'payment' as const : 'free' as const,
+    verifiedUntil: null, paidPlan: paid.plan, paidExpiresAt: paid.expiresAt };
 }
 
 type Confirmation = { requestId: string; amountCents: number };
@@ -48,8 +59,8 @@ export async function changeServicePlan(db: PlanWriter, userId: string, plan: Ti
       }
     }
     const now = new Date();
-    const current = await serviceAccess(tx, userId, now);
-    if (current.expiresAt) {
+    const current = await paidServiceAccess(tx, userId, now);
+    if (current.expiresAt && current.plan !== plan) {
       return { status: 409, error: 'Текущий тариф уже оплачен. Сменить тариф можно после окончания оплаченного месяца.' };
     }
     if (payment) {
@@ -62,11 +73,12 @@ export async function changeServicePlan(db: PlanWriter, userId: string, plan: Ti
       } });
       await tx.walletOperation.create({ data: {
         userId, requestId: payment.requestId, kind: 'service-plan', sourceCents: amountCents,
-        receivedCents: 0, plan, expiresAt: nextSubscriptionMonth(now),
+        receivedCents: 0, plan, expiresAt: nextSubscriptionMonth(current.expiresAt ?? now),
       } });
+      await tx.user.update({ where: { id: userId }, data: { plan: (await serviceAccess(tx, userId, now)).plan } });
       return { paymentId: payment.requestId };
     }
-    await tx.user.update({ where: { id: userId }, data: { plan } });
+    await tx.user.update({ where: { id: userId }, data: { plan: (await serviceAccess(tx, userId, now)).plan } });
     return { paymentId: null };
   });
 }

@@ -1,0 +1,250 @@
+{
+  "format": "openwritter.systems",
+  "version": 1,
+  "pages": [
+    {
+      "id": "system-default",
+      "name": "Стандартная система",
+      "moduleIds": [
+        "default:money",
+        "default:inventory",
+        "default:health",
+        "default:status",
+        "default:rpg",
+        "default:artifacts"
+      ]
+    }
+  ],
+  "modules": [
+    {
+      "id": "default:money",
+      "parentId": null,
+      "enabled": false,
+      "order": 0,
+      "params": [
+        {
+          "key": "zm",
+          "order": 0,
+          "shown": true,
+          "style": "plain",
+          "base": 0,
+          "max": 100,
+          "showUnit": true
+        },
+        {
+          "key": "sm",
+          "order": 1,
+          "shown": true,
+          "style": "plain",
+          "base": 0,
+          "max": 100,
+          "showUnit": true
+        },
+        {
+          "key": "mm",
+          "order": 2,
+          "shown": true,
+          "style": "plain",
+          "base": 0,
+          "max": 100,
+          "showUnit": true
+        }
+      ],
+      "title": "Деньги"
+    },
+    {
+      "id": "default:inventory",
+      "parentId": null,
+      "enabled": false,
+      "order": 1,
+      "params": [],
+      "title": "Инвентарь"
+    },
+    {
+      "id": "default:health",
+      "parentId": null,
+      "enabled": false,
+      "order": 2,
+      "params": [
+        {
+          "key": "hp",
+          "order": 0,
+          "shown": true,
+          "style": "fraction",
+          "base": 100,
+          "max": 100,
+          "showUnit": false
+        }
+      ],
+      "title": "Здоровье"
+    },
+    {
+      "id": "default:status",
+      "parentId": null,
+      "enabled": false,
+      "order": 3,
+      "params": [
+        {
+          "key": "st",
+          "order": 0,
+          "shown": true,
+          "style": "plain",
+          "base": 0,
+          "max": 100,
+          "showUnit": false
+        }
+      ],
+      "title": "Состояние"
+    },
+    {
+      "id": "default:rpg",
+      "parentId": null,
+      "enabled": false,
+      "order": 4,
+      "params": [
+        {
+          "key": "lvl",
+          "order": 0,
+          "shown": true,
+          "style": "plain",
+          "base": 1,
+          "max": 100,
+          "showUnit": false
+        },
+        {
+          "key": "xp",
+          "order": 1,
+          "shown": true,
+          "style": "fraction",
+          "base": 0,
+          "max": 100,
+          "showUnit": false
+        }
+      ],
+      "title": "РПГ"
+    },
+    {
+      "id": "default:rpgMana",
+      "parentId": "default:rpg",
+      "enabled": true,
+      "order": 5,
+      "params": [
+        {
+          "key": "mp",
+          "order": 0,
+          "shown": true,
+          "style": "fraction",
+          "base": 100,
+          "max": 100,
+          "showUnit": false
+        },
+        {
+          "key": "mpregen",
+          "order": 1,
+          "shown": true,
+          "style": "plain",
+          "base": 0,
+          "max": 100,
+          "showUnit": true
+        }
+      ],
+      "title": "Мана"
+    },
+    {
+      "id": "default:rpgItems",
+      "parentId": "default:rpg",
+      "enabled": false,
+      "order": 6,
+      "params": [],
+      "title": "РПГ предметы"
+    },
+    {
+      "id": "default:rpgTraits",
+      "parentId": "default:rpg",
+      "enabled": true,
+      "order": 7,
+      "params": [],
+      "title": "Характеристики"
+    },
+    {
+      "id": "default:rpgCoefficients",
+      "parentId": "default:rpg",
+      "enabled": true,
+      "order": 8,
+      "params": [],
+      "title": "Коэффициенты"
+    },
+    {
+      "id": "default:rpgExtra",
+      "parentId": "default:rpg",
+      "enabled": true,
+      "order": 9,
+      "params": [],
+      "title": "Дополнительные параметры"
+    },
+    {
+      "id": "default:artifacts",
+      "parentId": null,
+      "enabled": true,
+      "order": 10,
+      "params": [],
+      "title": "Предметы / артефакты"
+    }
+  ],
+  "calculators": [
+    {
+      "key": "zm",
+      "name": "Золотые монеты",
+      "kind": "money",
+      "unit": "зм"
+    },
+    {
+      "key": "sm",
+      "name": "Серебряные монеты",
+      "kind": "money",
+      "unit": "см"
+    },
+    {
+      "key": "mm",
+      "name": "Медные монеты",
+      "kind": "money",
+      "unit": "мм"
+    },
+    {
+      "key": "hp",
+      "name": "Здоровье",
+      "kind": "meter",
+      "unit": "хп"
+    },
+    {
+      "key": "st",
+      "name": "Состояние",
+      "kind": "meter",
+      "unit": null
+    },
+    {
+      "key": "lvl",
+      "name": "Уровень",
+      "kind": "meter",
+      "unit": "ур"
+    },
+    {
+      "key": "xp",
+      "name": "Опыт",
+      "kind": "meter",
+      "unit": "оп"
+    },
+    {
+      "key": "mp",
+      "name": "Резерв",
+      "kind": "meter",
+      "unit": "маны"
+    },
+    {
+      "key": "mpregen",
+      "name": "Регенерация",
+      "kind": "meter",
+      "unit": "ед./мин"
+    }
+  ]
+}

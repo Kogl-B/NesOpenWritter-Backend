@@ -29,9 +29,11 @@ export const editorialBookSettings = z.object({
 
 export const universePresentation = z.object({
   avatar: image,
+  cover: image.optional(),
   cycles: z.array(z.object({
     id: z.string().min(1).max(100),
     name: z.string().trim().min(1).max(100),
+    cover: image.optional(),
     bookIds: z.array(z.string().min(1).max(100)).max(500),
   })).max(100),
 }).superRefine(({ cycles }, ctx) => {

@@ -1,4 +1,12 @@
+import { manuscriptImportRoutes } from './routes/manuscriptImport.js';
+import {projectTrashRoutes}from'./routes/projectTrash.js';
+import {systemPageRoutes,systemViewRoutes} from './routes/systemPages.js';
+import { systemWorkbenchRoutes, installSystemJournal } from './routes/systemWorkbench.js';
+import {worldCanvasHistoryRoutes} from './routes/worldCanvasHistory.js';
+import {worldPageRoutes} from './routes/worldPages.js';
+import {installDefaultSystemGuard} from './lib/defaultSystemGuard.js';
 import { worldImageRoutes } from './routes/worldImages.js';
+import { boostyDiscordRoutes } from './routes/boostyDiscord.js';
 import { assertWalletApiContract } from './lib/apiContracts.js';
 import { metricRoute } from './lib/metricRoute.js';
 import { isUniverseSection, universeProjectId } from './lib/universe.js';
@@ -46,6 +54,7 @@ import { wikiBookRoutes } from './routes/wikiBook.js';
 import { dictionaryRoutes } from './routes/dictionaries.js';
 import { calculatorRoutes } from './routes/calculators.js';
 import { cryptoRoutes } from './routes/crypto.js';
+import { billingRoutes } from './routes/billing.js';
 import { readerReportRoutes } from './routes/readerReports.js';
 import { errorReportRoutes } from './routes/errorReports.js';
 import { catalogRoutes } from './routes/catalog.js';
@@ -81,6 +90,8 @@ export async function buildApp(): Promise<FastifyInstance> {
       return reply.status(403).send({ error: 'Автоматизированный доступ запрещён.' });
     }
   });
+
+  installSystemJournal(app);
 
   // --- Performance metrics middleware ---
   app.addHook('onRequest', async (req) => {
@@ -182,6 +193,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   await app.register(authPlugin);
+  installDefaultSystemGuard(app);
 
   app.addHook('preHandler', async (req, reply) => {
     const m = /^\/api\/projects\/([^/?]+)(?:\/([^/?]+))?/.exec(req.url);
@@ -204,12 +216,14 @@ export async function buildApp(): Promise<FastifyInstance> {
     }
   });
 
+  await app.register(manuscriptImportRoutes);
   await app.register(healthRoutes);
   await app.register(meRoutes);
   await app.register(profileAvatarRoutes);
   await app.register(accountRoutes);
   await app.register(integrationRoutes);
   await app.register(projectRoutes);
+  await app.register(projectTrashRoutes);
   await app.register(bookSettingsRoutes);
   await app.register(characterRoutes);
   await app.register(itemRoutes);
@@ -226,6 +240,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(geoAdminRoutes);
   await app.register(aiRoutes);
   await app.register(worldImageRoutes);
+  await app.register(worldPageRoutes);
+  await app.register(worldCanvasHistoryRoutes);
   await app.register(snapshotRoutes);
   await app.register(wikiRoutes);
   await app.register(automaticWikiRoutes);
@@ -235,7 +251,12 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(wikiBookRoutes);
   await app.register(dictionaryRoutes);
   await app.register(calculatorRoutes);
+  await app.register(systemWorkbenchRoutes);
+  await app.register(systemPageRoutes);
+  await app.register(systemViewRoutes);
   await app.register(cryptoRoutes);
+  await app.register(billingRoutes);
+  await app.register(boostyDiscordRoutes);
   await app.register(readerReportRoutes);
   await app.register(errorReportRoutes);
   await app.register(catalogRoutes);

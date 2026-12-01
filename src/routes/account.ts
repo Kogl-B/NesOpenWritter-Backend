@@ -1,3 +1,4 @@
+import {activeOwnedBooks,quotaViolation}from'../lib/bookQuota.js';
 import type { FastifyPluginAsync } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -18,7 +19,7 @@ const planUpdateSchema = z.object({
  * Занятое место текстов пользователя. Файлы кабинета считаются отдельно,
  * по таблице stored_files, и прибавляются к этой сумме.
  */
-const storageSql = (userId: string) => Prisma.sql`
+export const storageSql = (userId: string) => Prisma.sql`
   SELECT
     COALESCE((SELECT SUM(OCTET_LENGTH(pr."name") + OCTET_LENGTH(COALESCE(pr."description",'')) + OCTET_LENGTH(pr."settings"::text))
       FROM projects pr WHERE pr."ownerId" = ${userId}), 0)
@@ -100,16 +101,22 @@ export interface UsageInfo {
   plan: string;
   planName: string;
   expiresAt: Date | null;
+  source: 'payment' | 'free' | 'boosty_discord';
+  verifiedUntil: Date | null;
+  paidPlan: string;
+  paidExpiresAt: Date | null;
   aiBalanceCents: number;
   projects: { used: number; limit: number | null };
+  books: { used: number; limit: number | null };
   storage: { usedBytes: number; limitBytes: number | null };
 }
 
 export async function getUsageInfo(userId: string): Promise<UsageInfo> {
-  const { plan, expiresAt } = await serviceAccess(prisma, userId);
+  const { plan, expiresAt, source, verifiedUntil, paidPlan, paidExpiresAt } = await serviceAccess(prisma, userId);
   const tier = getTier(plan);
-  const [owned, usedBytes] = await Promise.all([
-    prisma.project.count({ where: { ownerId: userId, universeId: null } }),
+  const [owned, books, usedBytes] = await Promise.all([
+    prisma.project.count({ where: { ownerId: userId, universeId: null,deletedAt:null } }),
+    prisma.project.count({where:activeOwnedBooks(userId)}),
     getStorageUsedBytes(userId),
   ]);
   const balance = await prisma.user.findUnique({
@@ -120,8 +127,10 @@ export async function getUsageInfo(userId: string): Promise<UsageInfo> {
     plan: tier.id,
     planName: tier.name,
     expiresAt,
+    source, verifiedUntil, paidPlan, paidExpiresAt,
     aiBalanceCents: balance?.aiBalanceCents ?? 0,
     projects: { used: owned, limit: tier.projectLimit },
+    books: {used:books,limit:tier.bookLimit},
     storage: {
       usedBytes,
       limitBytes: tier.storageLimitMb == null ? null : tier.storageLimitMb * MB,
@@ -143,6 +152,7 @@ export const accountRoutes: FastifyPluginAsync = async (app) => {
         name: t.name,
         priceByn: t.priceByn,
         projectLimit: t.projectLimit,
+        bookLimit:t.bookLimit,
         storageLimitMb: t.storageLimitMb,
         summary: t.summary,
         features: t.features,
@@ -175,13 +185,8 @@ export const accountRoutes: FastifyPluginAsync = async (app) => {
     if ('error' in result) return reply.status(result.status).send({ error: result.error });
     const usage = await getUsageInfo(req.user!.id);
     const tier = getTier(usage.plan);
-    const owned = usage.projects.used;
-    // Даунгрейд с превышением лимита проектов: существующие не удаляем,
-    // но предупреждаем — новые создать будет нельзя
-    const warning =
-      tier.projectLimit != null && owned > tier.projectLimit
-        ? `У вас ${owned} проектов, а тариф «${tier.name}» допускает ${tier.projectLimit}. Проекты остались на месте, но создать новый не получится, пока не освободите место.`
-        : null;
+    const problem=quotaViolation(tier,{projects:usage.projects.used,books:usage.books.used},{projects:usage.projects.used> (tier.projectLimit??Infinity)?1:0,books:usage.books.used>(tier.bookLimit??Infinity)?1:0});
+    const warning=problem?.message??null;
     return { ...usage, warning, paymentId: result.paymentId };
   });
 };

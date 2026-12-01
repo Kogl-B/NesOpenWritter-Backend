@@ -1,17 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
-import { env } from '../lib/env.js';
 import { captureError } from '../lib/sentry.js';
+import { applyOrderNotice, createPayment, cryptoReady, paymentIncident, PaymentError, type OrderNotice } from '../lib/billing.js';
 import { CURRENCIES, nowPaymentsQuote, type CurrencyQuote } from '../lib/paymentCurrency.js';
 import {
   DEPOSIT_TIERS_USD,
   MAX_DEPOSIT_USD,
   MIN_DEPOSIT_USD,
-  buildInvoicePayload,
   creditedCents,
   cryptoPaymentsEnabled,
-  nowpaymentsApiBase,
   nowpaymentsSandbox,
   nowpaymentsSignatureValid,
 } from '../lib/nowpayments.js';
@@ -26,15 +25,7 @@ const createSchema = z.union([
 ]);
 const validUsdQuote = (quote: CurrencyQuote) => quote.outputCents >= MIN_DEPOSIT_USD * 100 && quote.outputCents <= MAX_DEPOSIT_USD * 100;
 
-function publicBase(): string {
-  return (process.env.FRONTEND_URL ?? 'https://openwritter.app').replace(/\/$/, '');
-}
-
-function apiBase(): string {
-  return new URL(process.env.API_PUBLIC_URL || env.BETTER_AUTH_URL).origin;
-}
-
-interface IpnBody {
+interface IpnBody extends OrderNotice {
   order_id?: string;
   payment_status?: string;
   actually_paid?: number | string;
@@ -49,7 +40,7 @@ export const cryptoRoutes: FastifyPluginAsync = async (app) => {
       select: { aiBalanceCents: true },
     });
     return {
-      enabled: cryptoPaymentsEnabled() && Boolean(process.env.NOWPAYMENTS_API_KEY),
+      enabled: cryptoReady(),
       provider: 'nowpayments',
       settlementCurrency: 'USD',
       quoteCurrencies: CURRENCIES,
@@ -89,52 +80,13 @@ export const cryptoRoutes: FastifyPluginAsync = async (app) => {
     }
     if (!validUsdQuote(quote)) return reply.status(400).send({ error: `Сумма счёта должна быть от ${MIN_DEPOSIT_USD} до ${MAX_DEPOSIT_USD} USD.` });
     const amountUsd = quote.outputCents / 100;
-    const payment = await prisma.cryptoPayment.create({
-      data: {
-        userId: req.user!.id,
-        amountUsdCents: quote.outputCents,
-        priceQuote: quote,
-        purpose: 'ai_balance',
-      },
-    });
-    const payload = buildInvoicePayload({
-      amountUsd,
-      orderId: payment.id,
-      description: `Пополнение баланса OpenWritter, ${amountUsd} USD`,
-      ipnUrl: `${apiBase()}/api/payments/nowpayments/webhook`,
-      successUrl: `${publicBase()}/account?section=wallet&crypto=ok`,
-      cancelUrl: `${publicBase()}/account?section=wallet`,
-    });
-    const resp = await fetch(`${nowpaymentsApiBase()}/invoice`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-      },
-      body: JSON.stringify(payload),
-    });
-    if (!resp.ok) {
-      await prisma.cryptoPayment.update({
-        where: { id: payment.id },
-        data: { status: 'failed' },
-      });
-      return reply.status(502).send({ error: 'Провайдер оплаты не ответил' });
+    try {
+      const order = await createPayment(req.user!.id, { requestId: randomUUID(), method: 'crypto', purpose: 'ai_balance', amountCents: quote.outputCents, months: 1 });
+      return reply.status(201).send({ paymentUrl: order.invoiceUrl, orderId: order.id, amountUsd, currency: 'USD', quote });
+    } catch (error) {
+      if (error instanceof PaymentError) return reply.status(error.status).send({ error: error.message });
+      throw error;
     }
-    const inv = (await resp.json()) as { id?: string | number; invoice_url?: string };
-    const updated = await prisma.cryptoPayment.update({
-      where: { id: payment.id },
-      data: {
-        providerId: inv.id != null ? String(inv.id) : null,
-        invoiceUrl: inv.invoice_url ?? null,
-      },
-    });
-    return reply.status(201).send({
-      paymentUrl: updated.invoiceUrl,
-      orderId: updated.id,
-      amountUsd,
-      currency: 'USD',
-      quote,
-    });
   });
 
   app.post('/api/payments/nowpayments/webhook', async (req, reply) => {
@@ -147,6 +99,7 @@ export const cryptoRoutes: FastifyPluginAsync = async (app) => {
     }
     const body = req.body as IpnBody;
     if (!body.order_id || !body.payment_status) return { ok: true };
+    if (await applyOrderNotice(body)) return { ok: true };
     const debt = await applyNowpaymentsNotice(body);
     if (debt) {
       const context = { code: 'WALLET_REFUND_DEBT', orderId: body.order_id, ...debt };
@@ -171,6 +124,11 @@ export async function applyNowpaymentsNotice(body: IpnBody) {
     `;
     if (!payment || payment.reversedAt) return;
     const where = { id: payment.id };
+    if (!Number.isFinite(Number(body.price_amount)) || Math.abs(Number(body.price_amount) * 100 - payment.amountUsdCents) > 0.001 || body.price_currency !== 'usd') {
+      await paymentIncident(tx, 'PAYMENT_CALLBACK_MISMATCH', { ...payment, provider: 'nowpayments' }, 'Цена или валюта старого криптосчёта не совпадает с уведомлением.');
+      return;
+    }
+
 
     if (status === 'refunded') {
       await tx.cryptoPayment.update({ where, data: { status: 'refunded', reversedAt: new Date() } });
@@ -198,12 +156,19 @@ export async function applyNowpaymentsNotice(body: IpnBody) {
 
     if (payment.status === 'finished') return;
     const cents = creditedCents(payment.amountUsdCents, status, body.actually_paid, body.pay_amount);
+    if (['finished', 'partially_paid'].includes(status) && cents == null) {
+      await paymentIncident(tx, 'PAYMENT_AMOUNT_MISSING', { ...payment, provider: 'nowpayments' }, 'Для старого счёта нет достоверных данных о поступившей криптовалюте.');
+      return;
+    }
+    const complete = status === 'finished' && cents === payment.amountUsdCents;
+    if (status === 'finished' && !complete) await paymentIncident(tx, 'PAYMENT_UNDERPAID', { ...payment, provider: 'nowpayments' }, 'Старый счёт получил finished с недоплатой; полное зачисление заблокировано.');
+
     if (cents != null) {
       const delta = cents - payment.creditedUsdCents;
       if (delta <= 0 && status !== 'finished') return;
       await tx.cryptoPayment.update({
         where, data: {
-          status: status === 'finished' ? 'finished' : 'partial',
+          status: complete ? 'finished' : 'partial',
           creditedAt: payment.creditedAt ?? new Date(),
           creditedUsdCents: Math.max(cents, payment.creditedUsdCents),
         },

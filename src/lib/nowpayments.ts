@@ -22,8 +22,8 @@ export function nowpaymentsApiBase(): string {
 }
 
 /**
- * Сколько центов зачислить. `finished` — весь счёт.
- * `partially_paid` — доля actually_paid / pay_amount, не больше счёта.
+ * Сколько центов зачислить: доля actually_paid / pay_amount, не больше счёта.
+ * Даже finished может содержать недоплату при настройках автоприёма провайдера.
  * Остальные статусы деньги не двигают.
  */
 export function creditedCents(
@@ -32,8 +32,8 @@ export function creditedCents(
   actuallyPaid?: number | string | null,
   payAmount?: number | string | null,
 ): number | null {
-  if (status === 'finished') return amountUsdCents;
-  if (status !== 'partially_paid') return null;
+  if (status !== 'finished' && status !== 'partially_paid') return null;
+  if (actuallyPaid == null || payAmount == null || actuallyPaid === '' || payAmount === '') return null;
   const paid = Number(actuallyPaid);
   const due = Number(payAmount);
   if (!Number.isFinite(paid) || !Number.isFinite(due) || due <= 0 || paid <= 0) return 0;

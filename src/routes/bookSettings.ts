@@ -4,6 +4,9 @@ import { editorialBookSettings, universePresentation, bookSettingsRecord } from 
 import { prisma } from '../lib/prisma.js';
 import { getProjectAccess } from '../lib/access.js';
 import { bookStatusNotices } from '../lib/notify/drafts.js';
+import { universeBookPreview } from '../lib/universeCovers.js';
+import { thumbnailForPortrait } from '../lib/portraitThumb.js';
+import { env } from '../lib/env.js';
 import { writeNotices } from '../lib/notify/deliver.js';
 
 const presentationKey = 'universePresentation';
@@ -35,6 +38,34 @@ function presentation(settings: unknown, books: BookRow[]): Presentation {
 }
 
 export const bookSettingsRoutes: FastifyPluginAsync = async (app) => {
+  app.get<{ Params: Params }>('/api/projects/:id/universe-books', async (req, reply) => {
+    app.requireAuth(req);
+    const myRole = await getProjectAccess(req.params.id, req.user!.id);
+    if (!myRole) return reply.code(404).send({error:'Проект не найден.'});
+    const selected = await prisma.project.findUnique({where:{id:req.params.id}, select:{id:true,universeId:true}});
+    if (!selected) return reply.code(404).send({error:'Проект не найден.'});
+    const rootId = selected.universeId ?? selected.id;
+    const rows = await prisma.$queryRaw<Array<{id:string;name:string;universeName:string|null;description:string|null;settings:unknown}>>`
+      SELECT id,name,"universeName",description,jsonb_build_object('cover',settings->'cover','structure',settings->'structure') AS settings
+      FROM projects WHERE id=${rootId} OR "universeId"=${rootId} ORDER BY "createdAt",id
+    `;
+    const root = rows.find(row=>row.id===rootId);
+    if (!root) return reply.code(404).send({error:'Проект не найден.'});
+    return {id:rootId,name:root.universeName??root.name,myRole,description:root.description,books:[root,...rows.filter(row=>row.id!==rootId)].map(row=>universeBookPreview(row,rootId,env.R2_PUBLIC_BASE_URL))};
+  });
+
+  app.get<{ Params: {id:string;bookId:string} }>('/api/projects/:id/universe-cover/:bookId', async (req, reply) => {
+    app.requireAuth(req);
+    if (!await getProjectAccess(req.params.id, req.user!.id)) return reply.code(404).send({error:'Проект не найден.'});
+    const [book] = await prisma.$queryRaw<Array<{cover:string|null}>>`
+      SELECT settings->>'cover' AS cover FROM projects WHERE id=${req.params.bookId}
+      AND (id=${req.params.id} OR "universeId"=${req.params.id})
+    `;
+    const image = book?.cover ? await thumbnailForPortrait(book.cover,env.R2_PUBLIC_BASE_URL,{width:240,height:360,fit:'inside'}) : null;
+    if (!image) return reply.code(404).send({error:'Обложка не найдена или недоступна.'});
+    return reply.type('image/webp').header('Cache-Control','private, max-age=300').send(image);
+  });
+
   app.get<{ Params: Params }>('/api/projects/:id/universe-presentation', async (req, reply) => {
     app.requireAuth(req);
     const { id } = req.params;
@@ -48,7 +79,7 @@ export const bookSettingsRoutes: FastifyPluginAsync = async (app) => {
   app.put<{ Params: Params }>('/api/projects/:id/universe-presentation', async (req, reply) => {
     app.requireAuth(req);
     const { id } = req.params;
-    const input = universePresentation.parse(req.body);
+    let input = universePresentation.parse(req.body);
     const result = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${req.user!.id} FOR UPDATE`;
       const rows = await tx.$queryRaw<BookRow[]>`
@@ -57,6 +88,8 @@ export const bookSettingsRoutes: FastifyPluginAsync = async (app) => {
         ORDER BY id FOR UPDATE
       `;
       if (!rows.some(row => row.id === id)) return 'missing';
+      const previous = presentation(rows.find(row => row.id === id)!.settings, rows);
+      input = { ...input, cover: input.cover ?? previous.cover ?? '', cycles: input.cycles.map(cycle => ({ ...cycle, cover: cycle.cover ?? previous.cycles.find(old => old.id === cycle.id)?.cover ?? '' })) };
       const ids = new Set(rows.map(row => row.id));
       if (input.cycles.some(cycle => cycle.bookIds.some(book => !ids.has(book)))) return 'foreign';
       const order = new Map(input.cycles.flatMap(cycle => cycle.bookIds.map((book, index) =>

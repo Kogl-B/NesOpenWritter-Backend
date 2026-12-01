@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 import { env } from './env.js';
@@ -167,3 +167,6 @@ export async function listUserObjects(userId: string): Promise<Array<{ key: stri
   } while (token);
   return found;
 }
+
+/** Only server-owned keys from a failed atomic upload. */
+export async function removePublicObject(key:string):Promise<void>{await getClient().send(new DeleteObjectCommand({Bucket:env.R2_BUCKET,Key:key}));}

@@ -13,7 +13,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/lib/automaticWikiModel.test.ts src/lib/wikiLayoutPolicy.test.ts src/lib/catalogHomeResponse.test.ts src/lib/bookSettings.test.ts src/lib/browserWritePolicy.test.ts src/lib/portraitThumb.test.ts src/lib/currencyRefresh.test.ts src/lib/paymentCurrency.test.ts src/lib/walletExchange.test.ts src/lib/authorSubscriptions.test.ts src/lib/nowpayments.test.ts src/lib/publish/publish.test.ts src/lib/publish/kit.test.ts src/lib/publish/boostySession.test.ts src/lib/publish/boostyPost.test.ts src/lib/publish/sponsrClient.test.ts src/lib/publish/sponsrSession.test.ts src/lib/publish/sponsrManage.test.ts src/lib/publish/authorToday.test.ts src/lib/publish/litnet.test.ts src/lib/publish/wattpad.test.ts src/lib/publish/discord.test.ts src/lib/publish/vault.test.ts src/lib/publish/telegramBot.test.ts src/lib/chapterStage.test.ts src/lib/ai/openaiImage.test.ts src/lib/ai/place.test.ts src/lib/ai/receipt.test.ts src/lib/geo/policy.test.ts src/lib/catalogSearch.test.ts src/lib/geo/lookup.test.ts src/lib/notify/drafts.test.ts src/lib/storedFiles.test.ts src/lib/accountPhotos.test.ts src/lib/profileBio.test.ts src/lib/photoAccess.test.ts src/lib/timeline/date.test.ts src/lib/timeline/proposals.test.ts src/lib/timeline/publication.test.ts src/lib/requestSecurity.test.ts src/lib/blogSuggestionPolicy.test.ts src/lib/blogAppearance.test.ts src/lib/bookEmoji.test.ts src/lib/bookOffer.test.ts src/lib/blogStudio.test.ts src/lib/blogSettlement.test.ts src/lib/blogSocialLinks.test.ts src/lib/blogCommentRemoval.test.ts src/lib/emailTransport.test.ts src/lib/email.integration.test.ts src/lib/metrics.test.ts src/lib/metricRoute.test.ts src/lib/apiContracts.test.ts src/lib/authLogger.test.ts src/lib/ai/characterDraft.test.ts src/lib/worldImageFile.test.ts src/lib/publish/extensionTickets.test.ts",
+    "test": "tsx --test src/lib/bookExport.test.ts src/lib/manuscriptImport.test.ts src/lib/importImageReady.test.ts src/lib/formatInterop.test.ts src/lib/automaticWikiModel.test.ts src/lib/wikiLayoutPolicy.test.ts src/lib/catalogHomeResponse.test.ts src/lib/bookSettings.test.ts src/lib/browserWritePolicy.test.ts src/lib/portraitThumb.test.ts src/lib/currencyRefresh.test.ts src/lib/paymentCurrency.test.ts src/lib/walletExchange.test.ts src/lib/authorSubscriptions.test.ts src/lib/nowpayments.test.ts src/lib/publish/publish.test.ts src/lib/publish/kit.test.ts src/lib/publish/boostySession.test.ts src/lib/publish/boostyPost.test.ts src/lib/publish/sponsrClient.test.ts src/lib/publish/sponsrSession.test.ts src/lib/publish/sponsrManage.test.ts src/lib/publish/authorToday.test.ts src/lib/publish/litnet.test.ts src/lib/publish/wattpad.test.ts src/lib/publish/discord.test.ts src/lib/publish/vault.test.ts src/lib/publish/telegramBot.test.ts src/lib/chapterStage.test.ts src/lib/ai/openaiImage.test.ts src/lib/ai/place.test.ts src/lib/ai/receipt.test.ts src/lib/geo/policy.test.ts src/lib/catalogSearch.test.ts src/lib/geo/lookup.test.ts src/lib/notify/drafts.test.ts src/lib/storedFiles.test.ts src/lib/accountPhotos.test.ts src/lib/profileBio.test.ts src/lib/photoAccess.test.ts src/lib/timeline/date.test.ts src/lib/timeline/proposals.test.ts src/lib/timeline/publication.test.ts src/lib/requestSecurity.test.ts src/lib/blogSuggestionPolicy.test.ts src/lib/blogAppearance.test.ts src/lib/bookEmoji.test.ts src/lib/bookOffer.test.ts src/lib/blogStudio.test.ts src/lib/blogSettlement.test.ts src/lib/blogSocialLinks.test.ts src/lib/blogCommentRemoval.test.ts src/lib/emailTransport.test.ts src/lib/email.integration.test.ts src/lib/metrics.test.ts src/lib/metricRoute.test.ts src/lib/apiContracts.test.ts src/lib/authLogger.test.ts src/lib/ai/characterDraft.test.ts src/lib/worldImageFile.test.ts src/lib/publish/extensionTickets.test.ts",
     "lint": "eslint src --max-warnings 0",
     "format": "prettier --write \"src/**/*.ts\"",
     "db:up": "docker compose up -d",
@@ -29,7 +29,11 @@
     "test:project-isolation": "tsx --test src/routes/projectIsolation.integration.test.ts",
     "test:drive-isolation": "tsx --test src/lib/driveIsolation.integration.test.ts",
     "test:recovery": "tsx --test src/routes/passwordRecovery.integration.test.ts",
-    "test:wallet-read": "tsx --test src/routes/walletRead.integration.test.ts"
+    "test:wallet-read": "tsx --test src/routes/walletRead.integration.test.ts",
+    "test:manuscript-import": "tsx --test src/routes/manuscriptImport.integration.test.ts",
+    "test:attachments": "tsx --test src/lib/bookExport.test.ts src/lib/formatInterop.test.ts src/lib/manuscriptImport.test.ts src/lib/exportAttachments.test.ts src/lib/attachmentHierarchy.test.ts src/lib/importImageReady.test.ts src/lib/worldDirectory.test.ts",
+    "test:export-directory": "tsx --test src/lib/exportDirectory.integration.test.ts",
+    "test:system": "tsx --test src/lib/defaultSystemPolicy.test.ts src/lib/worldCanvasHistory.test.ts src/lib/universeCovers.test.ts src/lib/systemPages.test.ts src/lib/systemWorkbench.test.ts src/lib/systemJournalGuard.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.700.0",
@@ -56,7 +60,15 @@
     "resend": "^6.12.3",
     "sanitize-html": "2.18.2",
     "sharp": "0.34.5",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "pdfkit": "0.21.0",
+    "docx": "9.16.2",
+    "jszip": "3.10.2",
+    "mammoth": "1.13.0",
+    "htmlparser2": "12.0.0",
+    "markdown-it": "15.0.3",
+    "markdown-it-footnote": "4.0.0",
+    "pdfjs-dist": "6.5.438"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",
@@ -67,7 +79,10 @@
     "eslint": "^9.15.0",
     "prettier": "^3.3.3",
     "tsx": "^4.19.2",
-    "typescript": "^5.6.3"
+    "typescript": "^5.6.3",
+    "@types/pdfkit": "0.17.7",
+    "@types/markdown-it": "14.1.2",
+    "@types/markdown-it-footnote": "3.0.4"
   },
   "pnpm": {
     "overrides": {
