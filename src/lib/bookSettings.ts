@@ -5,8 +5,10 @@ const image = z.string().max(200_000).refine((value) => !value
   || /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(value)
   || /^https:\/\/[^\s]+$/.test(value), 'Укажите изображение или HTTPS-адрес.');
 
+export const bookCycleSelection = z.discriminatedUnion('mode', [z.object({mode:z.literal('none')}),z.object({mode:z.literal('existing'),id:z.string().min(1).max(100)}),z.object({mode:z.literal('new'),name:z.string().trim().min(1).max(100)})]);
 export const editorialBookSettings = z.object({
   name: z.string().trim().min(1).max(200),
+  cycleSelection: bookCycleSelection.optional(),
   description: z.string().max(2000),
   cover: image,
   form: z.enum(bookForms).nullable(),
@@ -27,7 +29,9 @@ export const editorialBookSettings = z.object({
   protectCopy: z.boolean(),
 });
 
+const appearanceZone = z.object({ color: z.string().regex(/^(?:#[0-9a-fA-F]{6})?$/), image: z.string().max(1500000).refine(v => !v || v.startsWith('https://') || /^data:image\/(?:jpeg|png|webp);base64,/.test(v), 'Выберите изображение JPEG, PNG или WebP.') });
 export const universePresentation = z.object({
+  appearance: z.object({ page: appearanceZone, left: appearanceZone, right: appearanceZone }).optional(),
   avatar: image,
   cover: image.optional(),
   cycles: z.array(z.object({

@@ -1,3 +1,8 @@
+import { photoStudioRoutes } from './routes/photoStudio.js';
+import {chapterToolsRoutes} from './routes/chapterTools.js';
+import { installProductMode } from './lib/productMode.js';
+import { universeArchiveRoutes } from './routes/universeArchive.js';
+import { projectDeletionSecurityRoutes } from './routes/projectDeletionSecurity.js';
 import { manuscriptImportRoutes } from './routes/manuscriptImport.js';
 import {projectTrashRoutes}from'./routes/projectTrash.js';
 import {systemPageRoutes,systemViewRoutes} from './routes/systemPages.js';
@@ -69,12 +74,13 @@ import { blockedAutomation, ROBOTS_TAG } from './lib/botPolicy.js';
 import { recordRequest, getDbStats, requestContext } from './lib/metrics.js';
 import { getProjectAccess } from './lib/access.js';
 
-export async function buildApp(): Promise<FastifyInstance> {
+export async function buildApp(onRoute?: (route: { method: string | string[]; url: string }) => void): Promise<FastifyInstance> {
   initSentry();
 
   const app = Fastify({
     logger: loggerConfig,
   });
+  if (onRoute) app.addHook('onRoute', (route) => onRoute(route));
 
   if (env.NODE_ENV === 'production' && process.env.RAILWAY_PUBLIC_DOMAIN && !env.GEO_EDGE_TOKEN) {
     const error = new Error('GEO_EDGE_TOKEN is missing on the public Railway API');
@@ -91,6 +97,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     }
   });
 
+  installProductMode(app);
   installSystemJournal(app);
 
   // --- Performance metrics middleware ---
@@ -223,7 +230,9 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(accountRoutes);
   await app.register(integrationRoutes);
   await app.register(projectRoutes);
+  await app.register(universeArchiveRoutes);
   await app.register(projectTrashRoutes);
+  await app.register(projectDeletionSecurityRoutes);
   await app.register(bookSettingsRoutes);
   await app.register(characterRoutes);
   await app.register(itemRoutes);
@@ -255,6 +264,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(systemPageRoutes);
   await app.register(systemViewRoutes);
   await app.register(cryptoRoutes);
+  await app.register(chapterToolsRoutes);
+  await app.register(photoStudioRoutes);
   await app.register(billingRoutes);
   await app.register(boostyDiscordRoutes);
   await app.register(readerReportRoutes);

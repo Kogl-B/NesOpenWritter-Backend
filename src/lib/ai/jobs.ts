@@ -379,3 +379,46 @@ export async function recoverCharacterDraftJobs() {
   for (const row of waiting) queued.add(row.id);
   void pump();
 }
+
+/** All frames are accepted atomically; a repeated batch never pays twice. */
+export async function enqueueIllustrationBatch(input:{userId:string;projectId:string;batchId:string;requests:Record<string,unknown>[]}) {
+  const role=await getProjectAccess(input.projectId,input.userId);
+  if(!role||role==='viewer')throw new AiHttpError(403,'Нет права создавать иллюстрации');
+  // Completed batches can be read even after the balance has been spent.
+  const previous=await prisma.aiJob.findMany({where:{userId:input.userId,projectId:input.projectId,request:{path:['illustrationBatchId'],equals:input.batchId}},select:{id:true}});
+  if(previous.length)return previous;
+  await refuseImageStart(input.userId);
+  const rows=await prisma.$transaction(async tx=>{
+    await tx.$queryRaw`SELECT id FROM users WHERE id=${input.userId} FOR UPDATE`;
+    const existing=await tx.aiJob.findMany({where:{userId:input.userId,projectId:input.projectId,request:{path:['illustrationBatchId'],equals:input.batchId}},select:{id:true}});
+    if(existing.length)return existing;
+    const result:Array<{id:string}>=[];
+    for(const request of input.requests)result.push(await tx.aiJob.create({data:{userId:input.userId,projectId:input.projectId,kind:'image',status:'queued',request:request as Prisma.InputJsonValue},select:{id:true}}));
+    return result;
+  });
+  for(const row of rows)queued.add(row.id);
+  void pump().catch(error=>console.error('CHAPTER_ILLUSTRATION_QUEUE_FAILED',{batchId:input.batchId,error}));
+  return rows;
+}
+
+/** Personal images: serialize retries per account so one request cannot be charged twice. */
+export async function enqueuePersonalPhoto(userId: string, request: Record<string, unknown>, fingerprint: string) {
+  const requestId = String(request.requestId);
+  const existing = await prisma.aiJob.findFirst({ where: { userId, kind: 'image', request: { path: ['requestId'], equals: requestId } }, select: { id: true, request: true } });
+  const replay = (row: { id: string; request: unknown }) => {
+    if (asRecord(row.request)?.fingerprint !== fingerprint) throw new AiHttpError(409, 'Запрос с этим номером уже содержит другие параметры');
+    return row.id;
+  };
+  if (existing) return replay(existing);
+  await refuseImageStart(userId);
+  const id = await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+    const match = await tx.aiJob.findFirst({ where: { userId, kind: 'image', request: { path: ['requestId'], equals: requestId } }, select: { id: true, request: true } });
+    if (match) return replay(match);
+    const row = await tx.aiJob.create({ data: { userId, projectId: '', kind: 'image', request: { ...request, fingerprint } as Prisma.InputJsonValue }, select: { id: true } });
+    return row.id;
+  });
+  queued.add(id);
+  void pump();
+  return id;
+}

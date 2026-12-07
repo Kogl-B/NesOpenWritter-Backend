@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { personalImageAllowed, personalStorageMatches } from './photoStudio.js';
 
 import { getUserPlan, getStorageUsedBytes } from '../../routes/account.js';
 import { prisma } from '../prisma.js';
@@ -22,6 +23,7 @@ import {
   isOpenAIImageModel,
   normalizeImageModel,
   readGeneration,
+  normalizeImageOptions,
   splitOpenAIKeys,
 } from './openaiImage.js';
 import { openSecret } from './secret.js';
@@ -37,13 +39,15 @@ const deliverSchema = z.object({
 });
 
 const imageRequestSchema = z.object({
-  galleryArea: z.literal('manuscript').optional(),
-  prompt: z.string().trim().min(1).max(4000),
+  galleryArea: z.enum(['manuscript', 'personal']).optional(),
+  generation: z.record(z.string(), z.unknown()).optional(),
+  prompt: z.string().trim().min(1).max(150000),
+  illustrationChapterId: z.string().optional(),
   mode: z.enum(OPENAI_IMAGE_MODELS).optional(),
   reference: z.string().trim().max(1_500_000).optional(),
   projectId: z.string().min(1).max(40).optional(),
   deliver: deliverSchema.optional(),
-});
+}).refine(input=>!!input.illustrationChapterId || input.prompt.length<=4000,{message:'Промпт не должен быть длиннее 4000 символов'});
 
 const coverRequestSchema = z.object({
   title: z.string().trim().min(1).max(200),
@@ -131,7 +135,7 @@ export async function refuseImageStart(userId: string, requiresStorage = true): 
 
 async function storeImage(input: {
   userId: string;
-  projectId: string;
+  projectId: string | null;
   kind: string;
   mediaType: string;
   bytes: Buffer;
@@ -152,6 +156,10 @@ async function storeImage(input: {
     contentType: input.mediaType || 'image/png',
     body: input.bytes,
   });
+  if (!input.projectId && !personalStorageMatches(input.userId, stored.key, input.projectId)) {
+    logger.error({ code: 'PERSONAL_PHOTO_STORAGE_MISMATCH', userId: input.userId, key: stored.key }, 'Личное изображение попало в неверное хранилище');
+    throw new AiHttpError(500, 'Не удалось сохранить личное изображение');
+  }
   await rememberStoredFile({
     userId: input.userId,
     projectId: input.projectId,
@@ -162,7 +170,7 @@ async function storeImage(input: {
   return stored.publicUrl;
 }
 
-export async function drawAccountImage(userId: string, input: Pick<z.infer<typeof imageRequestSchema>, 'prompt' | 'mode' | 'reference'>, requiresStorage: boolean) {
+export async function drawAccountImage(userId: string, input: Pick<z.infer<typeof imageRequestSchema>, 'prompt' | 'mode' | 'reference' | 'generation'>, requiresStorage: boolean) {
   const reference = referenceImage(input.reference);
   await refuseImageStart(userId, requiresStorage);
   const provider = await ensureImageProvider();
@@ -178,7 +186,7 @@ export async function drawAccountImage(userId: string, input: Pick<z.infer<typeo
     drawn = await generateImageViaOpenAI({
       apiKeys: keys,
       prompt: input.prompt,
-      options: readGeneration(provider.generation, mode),
+      options: input.generation ? normalizeImageOptions({ ...readGeneration(provider.generation, mode), ...input.generation, model: mode }) : readGeneration(provider.generation, mode),
       referenceImage: reference,
       endUserId: userId,
       baseUrl: provider.baseUrl,
@@ -200,13 +208,13 @@ export async function drawAccountImage(userId: string, input: Pick<z.infer<typeo
 export async function performImage(userId: string, raw: unknown, projectId: string): Promise<ImageResult> {
   const input = imageRequestSchema.parse(raw);
   const bookId = projectId || input.projectId || '';
-  if (!bookId) throw new AiHttpError(400, 'Откройте книгу: картинке некуда сохраниться');
+  if (!bookId && !personalImageAllowed(input, projectId)) throw new AiHttpError(400, 'Для этого изображения нужна книга');
   const { drawn, provider, mode, reference, costUsdMicros, cents, tokens } = await drawAccountImage(userId, input, true);
   const deliver = input.deliver ?? { type: 'file' as const };
   const kind = deliver.kind ?? 'other';
   const href = await storeImage({
     userId,
-    projectId: bookId,
+    projectId: bookId || null,
     kind,
     mediaType: drawn.mediaType,
     bytes: drawn.bytes,
@@ -227,7 +235,7 @@ export async function performImage(userId: string, raw: unknown, projectId: stri
   try {
     await recordUsage({
       userId,
-      projectId: bookId,
+      projectId: bookId || null,
       model: normalizeImageModel(mode),
       purpose: reference ? 'image-edit' : 'image',
       usage: {

@@ -1,3 +1,4 @@
+import { assertDeletionProof, type DeletionProof } from './projectDeletionSecurity.js';
 import {assertBookQuota}from'./bookQuota.js';
 import { Prisma } from '@prisma/client';
 import { prisma } from './prisma.js';
@@ -14,9 +15,10 @@ export const activeProjectSql = Prisma.sql`p."deletedAt" IS NULL AND NOT EXISTS 
 )`;
 export function expiresAt(deletedAt: Date): Date { return new Date(deletedAt.getTime() + TRASH_DAYS * 86_400_000); }
 
-export async function trashProject(id: string, userId: string): Promise<boolean> {
+export async function trashProject(id: string, userId: string, proof?: DeletionProof): Promise<boolean> {
   return projectTransaction(async tx => {
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+    if (proof) { const user = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { settings: true } }); assertDeletionProof(user.settings, proof); }
     const row = await tx.project.findFirst({ where: { id, ownerId: userId }, select: { deletedAt: true } });
     if (!row) return false;
     if (!row.deletedAt) await tx.project.update({ where: { id }, data: { deletedAt: new Date() } });
@@ -37,9 +39,10 @@ export async function restoreProject(id: string, userId: string): Promise<'resto
   });
 }
 /** Lock the same owner row as restore/trash. Delete child books before the Restrict parent FK. */
-export async function purgeProject(id: string, userId: string, cutoff?: Date): Promise<boolean> {
+export async function purgeProject(id: string, userId: string, cutoff?: Date, proof?: DeletionProof): Promise<boolean> {
   return projectTransaction(async tx => {
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+    if (proof) { const user = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { settings: true } }); assertDeletionProof(user.settings, proof); }
     const row = await tx.project.findFirst({ where: { id, ownerId: userId, deletedAt: cutoff ? { lte: cutoff } : { not: null } }, select: { universeId: true } });
     if (!row) return false;
     if (!row.universeId) await tx.project.deleteMany({ where: { universeId: id, ownerId: userId } });

@@ -1,3 +1,4 @@
+import { PROJECT_DELETE_GUARD } from '../lib/projectDeletionSecurity.js';
 import type { FastifyPluginAsync } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -107,6 +108,9 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
       const [current] = await tx.$queryRaw<Array<{ settings: unknown }>>`
         SELECT settings FROM users WHERE id = ${userId} FOR UPDATE
       `;
+      if (PROJECT_DELETE_GUARD in input.settings && (typeof input.settings[PROJECT_DELETE_GUARD] !== 'boolean' || input.settings[PROJECT_DELETE_GUARD] !== (settingsRecord(current?.settings)[PROJECT_DELETE_GUARD] === true))) {
+        throw Object.assign(new Error('Измените защиту удаления в разделе безопасности.'), { statusCode: 403 });
+      }
       return tx.user.update({
         where: { id: userId },
         data: { settings: toJson(mergeSettings(settingsRecord(current?.settings), input.settings)) },

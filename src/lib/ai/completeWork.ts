@@ -1,3 +1,5 @@
+import {checkedSpellingReview} from './spellingReview.js';
+import {captureError} from '../sentry.js';
 import { CHARACTER_DRAFT_PURPOSE, CHARACTER_DRAFT_TOKENS, characterDraftContext, characterDraftMessages, parseCharacterDraft } from './characterDraft.js';
 import { z } from 'zod';
 
@@ -32,7 +34,7 @@ export const completeSchema = z.object({
     continuityPurpose,
   ]),
   instruction: z.string().trim().max(2000).default(''),
-  context: z.string().max(20000).default(''),
+  context: z.string().max(120000).default(''),
   selection: z.string().max(8000).default(''),
   projectId: z.string().min(1).max(40).optional(),
   continuityMode: z.enum(['basic', 'world']).optional(),
@@ -165,6 +167,7 @@ function messages(input: CompleteInput): ChatMessage[] {
 }
 
 export function validateComplete(input: CompleteInput): string | null {
+  if (input.purpose !== continuityPurpose && input.context.length > 20000) return 'Слишком длинный текст';
   if (input.purpose === CHARACTER_DRAFT_PURPOSE && (!input.projectId || !input.requestId || !input.instruction)) return 'Укажите проект и описание персонажа';
   if (input.purpose === continuityPurpose) {
     if (!input.projectId || !input.continuityMode) return 'Выберите книгу и режим проверки';
@@ -267,6 +270,12 @@ export async function performComplete(userId: string, email: string, raw: unknow
     });
   } catch (err) {
     throw new AiHttpError(502, err instanceof Error ? err.message : 'DeepSeek не ответил');
+  }
+  if(input.purpose==='proofread')try {result.text=checkedSpellingReview(result.text,input.selection||input.context);}catch(error){
+    const scope={code:'SPELLING_REVIEW_INVALID',severity:'critical',taskId:'tm-0w3gr',projectId:input.projectId,jobId:continuityJobId};
+    console.error(JSON.stringify(scope));captureError(error,scope);
+    await prisma.appErrorReport.create({data:{userId,page:'/projects/'+(input.projectId??'')+'/manuscript',message:JSON.stringify(scope)}});
+    throw new AiHttpError(502,error instanceof Error?error.message:'Неверный ответ проверки орфографии');
   }
   const real = costUsdMicros(result.usage, provider, isPeakHour(), provider.peakMultiplier);
   const charged = withMarkup(real, provider.chargeMultiplier);
