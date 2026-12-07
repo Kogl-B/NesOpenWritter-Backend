@@ -13,7 +13,7 @@ import time
 import urllib.request
 
 parser = argparse.ArgumentParser()
-parser.add_argument('action', choices=['prepare', 'activate'])
+parser.add_argument('action', choices=['prepare', 'activate', 'guards'])
 parser.add_argument('--frontend', required=True, type=Path)
 args = parser.parse_args()
 backend = Path(__file__).resolve().parents[2]
@@ -150,6 +150,26 @@ with (state / 'deploy.lock').open('a') as lock:
         subprocess.run(['systemctl', '--user', 'start', backend_unit], check=True)
         ready('http://127.0.0.1:8188/api/local-runtime', sha)
         print(json.dumps({'prepared': sha, 'legacyBackends': len(legacy), 'release': str(release)}))
+    elif args.action == 'guards':
+        manifest = json.loads((state / 'installed.json').read_text())
+        path = units / frontend_unit
+        content = path.read_text()
+        if backend_unit not in content or manifest['generated'] not in content:
+            raise RuntimeError('LOCAL_RUNTIME_FRONTEND_BINDING_CHANGED')
+        wants = 'Wants=openwritter-runtime-guard.timer openwritter-payments-guard.timer\n'
+        if wants not in content:
+            path.write_text(content.replace('[Unit]\n', '[Unit]\n' + wants, 1))
+        timer = units / 'openwritter-runtime-guard.timer'
+        content = timer.read_text().replace('OnBootSec=60', 'OnActiveSec=60')
+        if 'PartOf=' + frontend_unit not in content:
+            content = content.replace('[Unit]\n', '[Unit]\nPartOf=' + frontend_unit + '\n', 1)
+        timer.write_text(content)
+        subprocess.run(['systemctl', '--user', 'daemon-reload'], check=True)
+        subprocess.run(['systemctl', '--user', 'start', 'openwritter-payments-guard.service', 'openwritter-runtime-guard.service'], check=True)
+        subprocess.run(['systemctl', '--user', 'start', 'openwritter-payments-guard.timer', 'openwritter-runtime-guard.timer'], check=True)
+        (state / 'guard-install.json').write_text(json.dumps({'operationalSource': source(backend),
+            'backendSource': manifest['source'], 'installedAt': time.time()}, indent=2))
+        print('LOCAL_RUNTIME_AUTOSTART_GUARDS_READY')
     else:
         manifest = json.loads((state / 'candidate.json').read_text())
         sha, release = manifest['source'], Path(manifest['release'])
@@ -185,6 +205,7 @@ with (state / 'deploy.lock').open('a') as lock:
 Description=OpenWritter: локальный интерфейс и единый API
 Requires={backend_unit}
 After={backend_unit}
+Wants=openwritter-runtime-guard.timer openwritter-payments-guard.timer
 [Service]
 Type=simple
 WorkingDirectory={frontend_cwd}
@@ -209,8 +230,9 @@ UMask=0077
 ''')
         (units / 'openwritter-runtime-guard.timer').write_text('''[Unit]
 Description=OpenWritter: периодическая проверка runtime
+PartOf=openwritter-dev-blog-frontend.service
 [Timer]
-OnBootSec=60
+OnActiveSec=60
 OnUnitActiveSec=60
 AccuracySec=5
 [Install]
