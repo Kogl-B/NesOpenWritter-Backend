@@ -34,6 +34,29 @@ export function checkedSpellingReview(raw: string, source: string): string {
     throw Error(
       "SPELLING_REVIEW_NO_CHANGE: предложенное исправление повторяет исходник",
     );
+  for (const issue of data.issues) {
+    const before = issue.quote.match(/[\p{L}]+/gu) ?? [],
+      after = issue.fix.match(/[\p{L}]+/gu) ?? [];
+    if (
+      before.length === after.length &&
+      before.some((word: string, i: number) => {
+        const replacement = after[i];
+        if (
+          word === replacement ||
+          !(/^[А-ЯЁ]/u.test(word) && /^[А-ЯЁ]/u.test(replacement))
+        )
+          return false;
+        const short = word.toLocaleLowerCase("ru").replace(/ыч$/u, "ич");
+        const full = replacement
+          .toLocaleLowerCase("ru")
+          .replace(/(?:ов|ев)ич$/u, "ич");
+        return short === full;
+      })
+    )
+      throw Error(
+        "SPELLING_REVIEW_NAME_VARIANT: разговорная форма имени или отчества не является опечаткой",
+      );
+  }
   const quotes = data.issues.map((i: any) => i.quote);
   if (new Set(quotes).size !== quotes.length)
     throw Error(

@@ -154,7 +154,7 @@ test("AI layers: draft, atomic apply, idempotency, protected undo/reapply, refer
           sourceChapterId: chapter.id,
           context: source,
         },
-        result: { qualityVersion: 2, extraction, billing: { chargedCents: 0 } },
+        result: { qualityVersion: 3, extraction, billing: { chargedCents: 0 } },
         finishedAt: new Date(),
       },
     });
@@ -348,7 +348,7 @@ test("AI layers: draft, atomic apply, idempotency, protected undo/reapply, refer
           context: source2,
         },
         result: {
-          qualityVersion: 2,
+          qualityVersion: 3,
           extraction: {
             characters: [
               {

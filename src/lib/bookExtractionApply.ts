@@ -93,7 +93,7 @@ export async function writeBookExtraction(
     throw Error(
       "Текст главы изменился после запуска. Извлечённое сохранено в отчёте; запустите обработку актуального текста.",
     );
-  if (result.qualityVersion !== 2)
+  if (result.qualityVersion !== 3)
     throw Error(
       "BOOK_EXTRACTION_RECHECK_REQUIRED: Обработайте главу заново: старый отчёт не содержит проверки имён, состояния и участия.",
     );

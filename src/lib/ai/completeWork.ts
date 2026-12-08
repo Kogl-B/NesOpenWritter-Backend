@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
+import { manuscriptText } from "../bookExtractionApply.js";
 import { reportBookProcessingFailure } from "../bookProcessingFailure.js";
 import {
   BOOK_EXTRACT_PURPOSE,
   BOOK_EXTRACT_TOKENS,
+  BOOK_EXTRACTION_QUALITY_VERSION,
   bookExtractionMessages,
   checkedBookExtraction,
 } from "./bookExtract.js";
@@ -155,7 +157,7 @@ function messages(input: CompleteInput): ChatMessage[] {
       },
       {
         role: "user",
-        content: `Найди орфографию, опечатки, пунктуацию и повтор одного и того же слова подряд. Сюжет, стиль и вкус не оценивай. Текст не переписывай.\nОтвет: {"issues":[{"quote":"точный фрагмент из текста","kind":"spelling","note":"в чём ошибка","fix":"замена этого фрагмента"}]}\nkind только spelling, typo, punctuation, repeat. quote копируй из текста символ в символ, от 2 до 80 знаков. fix — готовая замена или пустая строка; fix обязан отличаться от quote. Если заявлено отсутствие запятой, убедись, что её действительно нет. Авторское многоточие, разговорная речь и допустимые варианты не ошибки. Не предлагай правок без реального изменения. Не больше 30 замечаний. Если ошибок нет: {"issues":[]}\n\nТекст:\n${body}`,
+        content: `Найди орфографию, опечатки, пунктуацию и повтор одного и того же слова подряд. Сюжет, стиль и вкус не оценивай. Текст не переписывай.\nОтвет: {"issues":[{"quote":"точный фрагмент из текста","kind":"spelling","note":"в чём ошибка","fix":"замена этого фрагмента"}]}\nkind только spelling, typo, punctuation, repeat. quote копируй из текста символ в символ, от 2 до 80 знаков. fix — готовая замена или пустая строка; fix обязан отличаться от quote. Если заявлено отсутствие запятой, убедись, что её действительно нет. Авторское многоточие, разговорная речь и допустимые варианты не ошибки. Разговорные формы имён и отчеств сохраняй: не заменяй авторское имя на паспортную форму. Проверяй, не является ли форма устойчивым именем персонажа. Не предлагай правок без реального изменения. Не больше 30 замечаний. Если ошибок нет: {"issues":[]}\n\nТекст:\n${body}`,
       },
     ];
   }
@@ -401,12 +403,12 @@ export function characterDraftReserveCents(
   );
 }
 
-/** Two bounded attempts, including the first response in a correction request. */
+/** Generation, semantic review, and at most one final evidence repair. */
 export function bookExtractReserveCents(
   provider: Parameters<typeof continuityReserveCents>[1],
 ) {
-  const promptTokens = 300_000,
-    completionTokens = BOOK_EXTRACT_TOKENS * 2;
+  const promptTokens = 500_000,
+    completionTokens = BOOK_EXTRACT_TOKENS * 3;
   const usage = {
     promptTokens,
     completionTokens,
@@ -460,12 +462,25 @@ export async function performComplete(
     name: string;
     aliases: string[];
   }> = [];
+  let bookContext = "";
   if (bookExtract) {
+    const otherChapters = await prisma.chapter.findMany({
+      where: { projectId: input.projectId, id: { not: input.sourceChapterId } },
+      orderBy: { orderIndex: "asc" },
+      select: { title: true, content: true },
+    });
+    bookContext = otherChapters
+      .map((c) => c.title + "\n" + manuscriptText(c.content))
+      .join("\n\n")
+      .slice(0, 120000);
     const prior = await prisma.aiJob.findMany({
       where: {
         projectId: input.projectId,
         status: "done",
-        result: { path: ["qualityVersion"], equals: 2 },
+        result: {
+          path: ["qualityVersion"],
+          equals: BOOK_EXTRACTION_QUALITY_VERSION,
+        },
       },
       orderBy: { createdAt: "asc" },
       take: 500,
@@ -536,7 +551,7 @@ export async function performComplete(
       apiKey,
       model: provider.model,
       messages: bookExtract
-        ? bookExtractionMessages(manuscript, knownIdentities)
+        ? bookExtractionMessages(manuscript, knownIdentities, bookContext)
         : characterDraft
           ? characterDraftMessages(input.instruction, draftContext)
           : sources
@@ -585,7 +600,7 @@ export async function performComplete(
       err instanceof Error ? err.message : "DeepSeek не ответил",
     );
   }
-  // One bounded repair, still checked against the exact saved source. Both usages are billed together.
+  // Review and one bounded evidence repair; every attempt is included in the receipt.
   if (bookExtract) {
     let validation = "";
     try {
@@ -593,13 +608,13 @@ export async function performComplete(
     } catch (error) {
       validation = String(error);
     }
-    {
+    for (let attempt = 0; attempt < 2; attempt++) {
       const correction = await completeDeepSeek({
         baseUrl: provider.baseUrl,
         apiKey,
         model: provider.model,
         messages: [
-          ...bookExtractionMessages(manuscript, knownIdentities),
+          ...bookExtractionMessages(manuscript, knownIdentities, bookContext),
           { role: "assistant", content: result.text },
           {
             role: "user",
@@ -623,6 +638,12 @@ export async function performComplete(
       ] as const)
         correction.usage[key] += result.usage[key];
       result = correction;
+      try {
+        checkedBookExtraction(result.text, manuscript, knownIdentities);
+        break;
+      } catch (error) {
+        validation = String(error);
+      }
     }
   }
   if (input.purpose === "proofread")
@@ -728,7 +749,7 @@ export async function performComplete(
       {
         text: "Обработка главы завершена",
         extraction,
-        qualityVersion: 2,
+        qualityVersion: BOOK_EXTRACTION_QUALITY_VERSION,
         identityContext: knownIdentities,
       },
       usage,
@@ -805,6 +826,7 @@ export async function performComplete(
   const next = await usageSince(userId, since);
   return {
     text: result.text,
+    ...(input.purpose === "proofread" ? { proofreadQualityVersion: 2 } : {}),
     usage: {
       totalTokens: row.totalTokens,
       costUsdMicros: row.costUsdMicros,

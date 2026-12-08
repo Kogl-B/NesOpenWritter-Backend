@@ -60,7 +60,7 @@ function memory() {
           id: "job" + order,
           projectId: "book",
           request: { sourceChapterId: current.id, context: source },
-          result: { qualityVersion: 2, extraction: { ...empty, characters } },
+          result: { qualityVersion: 3, extraction: { ...empty, characters } },
         },
         "root",
       );

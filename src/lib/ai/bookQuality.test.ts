@@ -149,7 +149,11 @@ test("identity resolver distinguishes roles and resolves explicit nickname acros
     quote: "Собаку назвали Тётка. Тётка уснула.",
     aliases: [],
     aliasEvidence: [
-      { alias: "Тётка", kind: "nickname", quote: "Собаку назвали Тётка. Тётка уснула." },
+      {
+        alias: "Тётка",
+        kind: "nickname",
+        quote: "Собаку назвали Тётка. Тётка уснула.",
+      },
     ],
   });
   assert.equal(resolveBookCharacter(people, dog, "book")?.id, "dog");
@@ -204,4 +208,90 @@ test("roles cannot poison verified aliases and a real nickname is preserved", ()
   );
   assert.deepEqual(result.characters[0]!.aliases, []);
   assert.deepEqual(result.characters[1]!.aliases, ["Тётка"]);
+});
+
+test("regression: literary patronymics are not spelling errors", () => {
+  for (const [quote, fix] of [
+    ["Фёдор Тимофеич", "Фёдор Тимофеевич"],
+    ["Иван Иваныч", "Иван Иванович"],
+  ])
+    assert.throws(
+      () =>
+        checkedSpellingReview(
+          JSON.stringify({
+            issues: [
+              { quote, fix, kind: "spelling", note: "Развернуть отчество" },
+            ],
+          }),
+          quote!,
+        ),
+      /SPELLING_REVIEW_NAME_VARIANT/,
+    );
+  assert.equal(
+    JSON.parse(
+      checkedSpellingReview(
+        JSON.stringify({
+          issues: [
+            {
+              quote: "Севодня",
+              fix: "Сегодня",
+              kind: "spelling",
+              note: "Опечатка",
+            },
+          ],
+        }),
+        "Севодня тепло",
+      ),
+    ).issues.length,
+    1,
+  );
+});
+
+test("source references resolve to the original text, invented references fail", () => {
+  const raw = {
+    ...empty,
+    characters: [
+      {
+        name: "Иван",
+        sourceId: "s1",
+        biography: { text: "Пришёл.", sourceId: "s1" },
+      },
+    ],
+  };
+  const r = checkedBookExtraction(
+    JSON.stringify(raw),
+    "Иван пришёл.\n\nПётр ушёл.",
+  );
+  assert.equal(r.characters[0]!.quote, "Иван пришёл.");
+  assert.equal(r.characters[0]!.biography!.quote, "Иван пришёл.");
+  assert.throws(
+    () =>
+      checkedBookExtraction(
+        JSON.stringify({
+          ...empty,
+          characters: [{ name: "Иван", sourceId: "s99" }],
+        }),
+        "Иван пришёл.",
+      ),
+    /BOOK_SOURCE_REFERENCE_INVALID/,
+  );
+});
+test("regression: a known carpenter cannot become the unnamed sleeping customer", () => {
+  const raw = {
+    ...empty,
+    characters: [
+      {
+        name: "Лука Александрыч",
+        identityKey: "luka",
+        quote: "Тут спал заказчик.",
+      },
+    ],
+  };
+  assert.throws(
+    () =>
+      checkedBookExtraction(JSON.stringify(raw), "Тут спал заказчик.", [
+        { name: "Лука Александрыч", identityKey: "luka", aliases: [] },
+      ]),
+    /BOOK_IDENTITY_UNGROUNDED/,
+  );
 });
