@@ -126,6 +126,7 @@ export function checkedBookExtraction(
     name: string;
     aliases: string[];
     description?: string;
+    labels?: string[];
   }> = [],
   requireSourceIds = false,
 ): BookExtraction {
@@ -161,8 +162,17 @@ export function checkedBookExtraction(
           (n) => identity(n) === identity(c.name),
         ),
     );
-    if (exact) {
-      c.name = exact.name;
+    const keyed = knownIdentities.find((p) => p.identityKey === c.identityKey);
+    const keyedRole =
+      keyed &&
+      isRole(c.name) &&
+      nameMentioned(c.name, source) &&
+      ((keyed.labels ?? []).some((n) => identity(n) === identity(c.name)) ||
+        (!properName(keyed.name) &&
+          keyed.description &&
+          nameMentioned(c.name, keyed.description)));
+    if (exact || keyedRole) {
+      c.name = (exact ?? keyed)!.name;
     } else if (
       candidates.length === 1 &&
       (!isRole(c.name) ||
@@ -211,8 +221,8 @@ export function checkedBookExtraction(
     if (
       known &&
       properName(known.name) &&
-      ![known.name, ...(known.aliases ?? [])].some((name) =>
-        nameMentioned(name, source),
+      ![known.name, ...(known.aliases ?? []), ...(known.labels ?? [])].some(
+        (name) => nameMentioned(name, source),
       )
     )
       throw Error(
@@ -293,6 +303,8 @@ export function checkedBookExtraction(
             ...c.aliases,
             ...(knownIdentities.find((k) => k.identityKey === c.identityKey)
               ?.aliases ?? []),
+            ...(knownIdentities.find((k) => k.identityKey === c.identityKey)
+              ?.labels ?? []),
           ].some((n) => identity(n) === identity(p.name)),
         );
         if (candidates.length !== 1)

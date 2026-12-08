@@ -528,3 +528,34 @@ test("new unqualified roles that may duplicate a known person require identity r
   );
   assert.equal(result.characters[0]!.identityKey, "trainer");
 });
+
+test("verified physical labels resolve named animals without promoting generic human roles to names", () => {
+  const known = [
+    {
+      identityKey: "pig",
+      name: "Хавронья Ивановна",
+      aliases: [],
+      description: "Артистка.",
+      labels: ["свинья"],
+    },
+  ];
+  const source = "Свинья спала.";
+  const raw = {
+    ...empty,
+    characters: [{ name: "свинья", identityKey: "p1", sourceId: "s1" }],
+  };
+  const first = checkedBookExtraction(JSON.stringify(raw), source, known, true);
+  assert.equal(first.characters[0]!.name, "Хавронья Ивановна");
+  assert.doesNotThrow(() =>
+    checkedBookExtraction(JSON.stringify(first), source, known, true),
+  );
+});
+
+test("physical identity labels match whole animal words rather than word fragments", async () => {
+  const { animalIdentityLabels } = await import("../bookCharacterIdentity.js");
+  assert.deepEqual(animalIdentityLabels("Человек, который носит фрак."), []);
+  assert.deepEqual(animalIdentityLabels("Чёрная, очень некрасивая свинья."), [
+    "свинья",
+  ]);
+  assert.deepEqual(animalIdentityLabels("Белый кот."), ["кот"]);
+});

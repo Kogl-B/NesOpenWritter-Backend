@@ -43,3 +43,17 @@ export function resolveBookCharacter(
   if (found.length > 1) throw Error("BOOK_IDENTITY_AMBIGUOUS: " + c.name);
   return found[0];
 }
+
+export function animalIdentityLabels(appearance: string): string[] {
+  const words = appearance.toLocaleLowerCase("ru").match(/\p{L}+/gu) ?? [];
+  const patterns: Record<string, RegExp> = {
+    кот: /^(?:кот(?:а|у|ом|е|ы|ов)?|кошк(?:а|и|у|ой|е))$/u,
+    гусь: /^гус(?:ь|я|ю|ем|е|и|ей)$/u,
+    свинья: /^свин(?:ья|ьи|ью|ьей|ье)$/u,
+    собака: /^собак(?:а|и|у|ой|е)$/u,
+    пудель: /^пудел(?:ь|я|ю|ем|е)$/u,
+  };
+  return Object.entries(patterns)
+    .filter(([, re]) => words.some((w) => re.test(w)))
+    .map(([label]) => label);
+}

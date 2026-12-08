@@ -1,3 +1,4 @@
+import { animalIdentityLabels } from "../bookCharacterIdentity.js";
 import { createHash } from "node:crypto";
 import { reportBookProcessingFailure } from "../bookProcessingFailure.js";
 import {
@@ -461,6 +462,7 @@ export async function performComplete(
     name: string;
     aliases: string[];
     description?: string;
+    labels?: string[];
   }> = [];
   if (bookExtract) {
     const prior = await prisma.aiJob.findMany({
@@ -483,6 +485,7 @@ export async function performComplete(
         name: string;
         aliases: string[];
         description?: string;
+        labels?: string[];
       }
     >();
     const latest = new Map<string, (typeof prior)[number]>();
@@ -498,6 +501,12 @@ export async function performComplete(
         identities.set(p.identityKey, {
           identityKey: p.identityKey,
           name: existing?.name ?? p.name,
+          labels: [
+            ...new Set<string>([
+              ...(existing?.labels ?? []),
+              ...animalIdentityLabels(p.appearance?.text ?? ""),
+            ]),
+          ],
           description: [existing?.description, p.biography?.text]
             .filter(Boolean)
             .join(" ")
