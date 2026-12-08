@@ -1,3 +1,4 @@
+import { publicBookReport } from "../lib/bookReportProjection.js";
 import { aiChangeLayerRoutes } from "./aiChangeLayers.js";
 import { mutateAiLayer } from "../lib/bookAiLayers.js";
 import { ensureProvider } from "../lib/ai/meter.js";
@@ -204,13 +205,16 @@ export const bookProcessingRoutes: FastifyPluginAsync = async (app) => {
         },
       });
       return {
-        reports: jobs.map((j) => ({
-          ...j,
-          request: {
-            purpose: obj(j.request).purpose,
-            sourceChapterId: obj(j.request).sourceChapterId,
-          },
-        })),
+        reports: await Promise.all(
+          jobs.map(async (j) => ({
+            ...j,
+            result: await publicBookReport(j, req.user!.id),
+            request: {
+              purpose: obj(j.request).purpose,
+              sourceChapterId: obj(j.request).sourceChapterId,
+            },
+          })),
+        ),
       };
     },
   );

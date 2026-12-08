@@ -1,9 +1,8 @@
+import { structuredJson } from "./structuredJson.js";
 export function checkedSpellingReview(raw: string, source: string): string {
-  const start = raw.indexOf("{"),
-    end = raw.lastIndexOf("}");
   let data: any;
   try {
-    data = JSON.parse(raw.slice(start, end + 1));
+    data = structuredJson(raw);
   } catch {
     throw Error("ИИ вернул неверный формат проверки орфографии");
   }

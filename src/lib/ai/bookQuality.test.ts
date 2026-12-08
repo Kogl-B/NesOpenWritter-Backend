@@ -329,3 +329,88 @@ test("current pipeline requires indexed evidence and accepts inflected nicknames
     /BOOK_SOURCE_REFERENCE_REQUIRED/,
   );
 });
+
+test("damaged JSON syntax is repaired without accepting invented source references", () => {
+  const raw =
+    '{"characters":[{"name":"Иван","sourceId":"s1"} {"name":"Пётр","sourceId":"s2"}],"events":[],"materials":[],"tables":[]}';
+  assert.equal(
+    checkedBookExtraction(raw, "Иван пришёл.\n\nПётр ушёл.", [], true)
+      .characters.length,
+    2,
+  );
+  assert.throws(
+    () =>
+      checkedBookExtraction(
+        raw.replace("s2", "s999"),
+        "Иван пришёл.\n\nПётр ушёл.",
+        [],
+        true,
+      ),
+    /BOOK_SOURCE_REFERENCE_INVALID/,
+  );
+});
+test("a deceased replacement is a mention, not a participant, even if the model mislabeled it", () => {
+  const raw = {
+    characters: [
+      {
+        name: "Иван",
+        sourceId: "s1",
+        state: { value: "dead", sourceId: "s1" },
+      },
+    ],
+    events: [
+      {
+        name: "Объявление",
+        description: "Собака заменит покойного Ивана.",
+        sourceId: "s1",
+        participants: [{ name: "Иван", role: "actor", sourceId: "s1" }],
+      },
+    ],
+    materials: [],
+    tables: [],
+  };
+  const r = checkedBookExtraction(
+    JSON.stringify(raw),
+    "Собака заменит покойного Ивана.",
+    [],
+    true,
+  );
+  assert.deepEqual(r.events[0]!.characters, []);
+  assert.equal(r.events[0]!.mentions[0]!.name, "Иван");
+  const again = checkedBookExtraction(
+    JSON.stringify(r),
+    "Собака заменит покойного Ивана.",
+    [],
+    true,
+  );
+  assert.equal(again.events[0]!.mentions.length, 1);
+});
+test("mentioned figures do not become actors; actual actors retain their evidence", () => {
+  const raw = {
+    characters: [
+      { name: "Анна", sourceId: "s1" },
+      { name: "Иван", sourceId: "s1" },
+    ],
+    events: [
+      {
+        name: "Размышление",
+        description: "Анна вспоминает Ивана.",
+        sourceId: "s1",
+        participants: [
+          { name: "Анна", role: "actor", sourceId: "s1" },
+          { name: "Иван", role: "mentioned", sourceId: "s1" },
+        ],
+      },
+    ],
+    materials: [],
+    tables: [],
+  };
+  const r = checkedBookExtraction(
+    JSON.stringify(raw),
+    "Анна думает об Иване.",
+    [],
+    true,
+  );
+  assert.deepEqual(r.events[0]!.characters, ["Анна"]);
+  assert.equal(r.events[0]!.mentions[0]!.name, "Иван");
+});

@@ -1,3 +1,4 @@
+import { publicBookReport } from "../lib/bookReportProjection.js";
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
@@ -64,30 +65,33 @@ export const aiChangeLayerRoutes: FastifyPluginAsync = async (app) => {
       });
       return {
         pending,
-        layers: jobs.slice(0, 50).map((j) => {
-          const r = obj(j.result),
-            input = obj(j.request),
-            layer = r.aiLayer ?? {
-              version: 0,
-              revision: 0,
-              state: r.applied ? "legacy" : "draft",
-              name: "Обработка книги",
-              changes: [],
-              counts: r.applied ?? {},
-              history: [],
+        layers: await Promise.all(
+          jobs.slice(0, 50).map(async (j) => {
+            const r = await publicBookReport(j, req.user!.id),
+              input = obj(j.request),
+              layer = r.aiLayer ?? {
+                version: 0,
+                revision: 0,
+                state: r.applied ? "legacy" : "draft",
+                name: "Обработка книги",
+                changes: [],
+                counts: r.applied ?? {},
+                history: [],
+              };
+            return {
+              id: j.id,
+              projectId: j.projectId,
+              bookName: projects.find((p) => p.id === j.projectId)?.name ?? "",
+              chapterId: input.sourceChapterId,
+              createdAt: j.createdAt,
+              layer,
+              extraction: r.extraction,
+              qualityVersion: r.qualityVersion ?? 1,
+              validationError: r.validationError ?? null,
+              applyError: r.applyError ?? null,
             };
-          return {
-            id: j.id,
-            projectId: j.projectId,
-            bookName: projects.find((p) => p.id === j.projectId)?.name ?? "",
-            chapterId: input.sourceChapterId,
-            createdAt: j.createdAt,
-            layer,
-            extraction: r.extraction,
-            qualityVersion: r.qualityVersion ?? 1,
-            applyError: r.applyError ?? null,
-          };
-        }),
+          }),
+        ),
         next: jobs.length > 50 ? jobs[49]!.id : null,
       };
     },

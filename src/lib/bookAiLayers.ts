@@ -479,7 +479,7 @@ export async function mutateAiLayer(
   } catch (error) {
     if (
       error instanceof Error &&
-      /^(?:BOOK_IDENTITY_|BOOK_ALIAS_|BOOK_PARTICIPANT_|BOOK_STATE_)/.test(
+      /^(?:BOOK_IDENTITY_|BOOK_ALIAS_|BOOK_PARTICIPANT_|BOOK_STATE_|BOOK_SOURCE_|BOOK_CHARACTER_)/.test(
         error.message,
       )
     ) {

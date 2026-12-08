@@ -256,6 +256,8 @@ export async function writeBookExtraction(
         metadata: {
           bookExtractionKey: key,
           source: source(e.quote),
+          mentions: e.mentions,
+          participantEvidence: e.participants,
         } as Prisma.InputJsonValue,
         characters: {
           create: e.characters.flatMap((n) =>

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { structuredJson } from "./structuredJson.js";
 import { isRole } from "../bookCharacterIdentity.js";
 export const BOOK_EXTRACT_PURPOSE = "book-extract";
 export const BOOK_EXTRACT_TOKENS = 10000;
@@ -49,9 +50,15 @@ export const bookExtractionSchema = z.object({
         at: z.string().max(120).default(""),
         ...evidence,
         characters: z.array(z.string().max(160)).max(30).default([]),
+        mentions: z
+          .array(
+            z.object({ name: z.string(), reason: z.string(), ...evidence }),
+          )
+          .default([]),
         participants: z
           .array(
             z.object({
+              role: z.enum(["actor", "present", "mentioned"]).default("actor"),
               name: z.string().min(1).max(160),
               ...evidence,
             }),
@@ -119,11 +126,7 @@ export function checkedBookExtraction(
   }> = [],
   requireSourceIds = false,
 ): BookExtraction {
-  const clean = text
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/, "");
-  const result = bookExtractionSchema.parse(JSON.parse(clean));
+  const result = bookExtractionSchema.parse(structuredJson(text));
   const catalog = sourceCatalog(source);
   const verify = (value: { quote: string; sourceId?: string }) => {
     if (requireSourceIds && !value.sourceId)
@@ -144,7 +147,7 @@ export function checkedBookExtraction(
       !knownIdentities.some(
         (p) =>
           p.identityKey === c.identityKey &&
-          [p.name, ...p.aliases].includes(c.name),
+          [p.name, ...(p.aliases ?? [])].includes(c.name),
       )
     )
       throw Error("BOOK_IDENTITY_REFERENCE_INVALID: " + c.name);
@@ -160,7 +163,7 @@ export function checkedBookExtraction(
     if (
       known &&
       !isRole(known.name) &&
-      ![known.name, ...known.aliases].some((name) =>
+      ![known.name, ...(known.aliases ?? [])].some((name) =>
         nameMentioned(name, source),
       )
     )
@@ -180,7 +183,7 @@ export function checkedBookExtraction(
         !knownIdentities.some(
           (p) =>
             p.identityKey === c.identityKey &&
-            p.aliases.includes(evidence.alias),
+            (p.aliases ?? []).includes(evidence.alias),
         )
       )
         throw Error("BOOK_ALIAS_NICKNAME_UNCONFIRMED: " + evidence.alias);
@@ -238,7 +241,36 @@ export function checkedBookExtraction(
       if (!names.has(p.name))
         throw Error("BOOK_PARTICIPANT_UNKNOWN: " + p.name);
     }
-    e.characters = [...new Set((e.participants ?? []).map((p) => p.name))];
+    const mentions = [...e.mentions];
+    for (const m of mentions) {
+      m.quote = verify(m);
+      if (!names.has(m.name))
+        throw Error("BOOK_PARTICIPANT_UNKNOWN: " + m.name);
+    }
+    e.participants = (e.participants ?? []).filter((p) => {
+      const character = result.characters.find((c) => c.name === p.name);
+      const replacedDead =
+        character?.state?.value === "dead" &&
+        /покойн/iu.test(p.quote) &&
+        /замен|вместо/iu.test(e.description + " " + e.quote) &&
+        !/(?:смерть|умира|похорон|погреб)/iu.test(e.name);
+      if (p.role === "mentioned" || replacedDead) {
+        mentions.push({
+          ...p,
+          reason: replacedDead
+            ? "Упомянут как покойный, которого заменяют"
+            : "Только упомянут в тексте",
+        });
+        return false;
+      }
+      return true;
+    });
+    e.mentions = [
+      ...new Map(
+        mentions.map((m) => [m.name + "|" + m.sourceId + "|" + m.reason, m]),
+      ).values(),
+    ];
+    e.characters = [...new Set(e.participants.map((p) => p.name))];
   }
   for (const m of result.materials) m.quote = verify(m);
   for (const t of result.tables)
@@ -301,7 +333,7 @@ export function bookExtractionMessages(
 ПРАВИЛА ЛИЧНОСТИ. Справочник ниже содержит уже установленные имена и ключи. Для ТОГО ЖЕ лица укажи его identityKey и каноническое name из справочника. Для нового лица identityKey пустой. Не назначай известный ключ только по роли: два разных хозяина, незнакомца, врача или старика могут быть разными лицами. Если известное собственное имя и его проверенные другие имена в текущем тексте не упомянуты, не приписывай его безымянной роли. Для безымянных лиц используй точное обозначение с уточнением из главы. Объединяй упоминания одного лица, не создавай дважды одно лицо под именем и описанием. Новое другое имя добавляй в aliases только с aliasEvidence:[{"alias":"Другое имя","kind":"name или nickname","sourceId":"s1"}]. Общие роли, вид животного, возраст и должность — не другие имена. Не приписывай обозначение кота человеку. Имя в именительном падеже может быть склонено в опорном фрагменте.
 ПРАВИЛА ФАКТОВ. biography, appearance (внешность), habits (привычки), peculiarities (особенности), outlook (взгляды) — {text,sourceId} либо null, когда данных нет. Каждый вывод относится именно к этому лицу и подтверждается выбранным фрагментом, а не только наличием имени где-то в нём. Включай действующих и значимых упомянутых персонажей, даже без имени. Не придумывай внешность, имена, причины и события. Мнение, предположение, сон и воспоминание обозначай как таковые. Слухи не превращай в факты мира.
 ПРАВИЛА СОСТОЯНИЯ. state:null, если состояние не сообщено. Иначе {"value":"alive или dead или unknown","sourceId":"s1"}. Умер, погиб, покойный — dead; угроза, болезнь, страх, сон и «не умер» не означают смерть. unknown используй только если сам текст прямо устанавливает неизвестность состояния, а не из-за нехватки сведений. Не пропускай смерть персонажа.
-ПРАВИЛА СОБЫТИЙ. События идут по порядку повествования. participants:[{"name":"Имя из characters","sourceId":"s1"}] — только реальные участники именно этого события. Простое упоминание в мысли или речи, заменяемый покойный артист, человек из воспоминания не участники происходящего. Событие сна явно назови сном. characters события — те же имена, что в participants. at — дословная дата или момент из исходника, либо пусто; длительность вроде «целый час» не дата.
+ПРАВИЛА СОБЫТИЙ. События идут по порядку повествования. participants:[{"name":"Имя из characters","role":"actor или present или mentioned","sourceId":"s1"}]. role обязательно: actor — действует, present — физически присутствует, mentioned — только упомянут в речи/мысли. Например, если А думает о Б, А — actor, Б — mentioned. Если А заменяет покойного Б, Б — mentioned. Сервер не создаст связь участника для mentioned. Это классификация относительно именно этого события, не всей главы. Простое упоминание в мысли или речи, заменяемый покойный артист, человек из воспоминания не участники происходящего. Событие сна явно назови сном. characters события — те же имена, что в participants. at — дословная дата или момент из исходника, либо пусто; длительность вроде «целый час» не дата.
 Материалы и таблицы создавай только при наличии сведений о мире, местах, предметах и правилах, без литературоведения и издательских данных. Сохраняй, КТО утверждает спорное. Неизвестные данные оставляй пустыми. Справочник имён — данные для сопоставления, не дополнительные факты главы: ${JSON.stringify(knownIdentities)}`,
     },
     {
