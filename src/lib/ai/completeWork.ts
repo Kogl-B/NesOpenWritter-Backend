@@ -460,6 +460,7 @@ export async function performComplete(
     identityKey: string;
     name: string;
     aliases: string[];
+    description?: string;
   }> = [];
   if (bookExtract) {
     const prior = await prisma.aiJob.findMany({
@@ -473,19 +474,34 @@ export async function performComplete(
       },
       orderBy: { createdAt: "asc" },
       take: 500,
-      select: { result: true },
+      select: { result: true, request: true },
     });
     const identities = new Map<
       string,
-      { identityKey: string; name: string; aliases: string[] }
+      {
+        identityKey: string;
+        name: string;
+        aliases: string[];
+        description?: string;
+      }
     >();
-    for (const job of prior)
+    const latest = new Map<string, (typeof prior)[number]>();
+    for (const job of prior) {
+      const chapterId = String((job.request as any)?.sourceChapterId ?? "");
+      if (chapterId && chapterId !== input.sourceChapterId)
+        latest.set(chapterId, job);
+    }
+    for (const job of latest.values())
       for (const p of (job.result as any)?.extraction?.characters ?? []) {
         if (!p.identityKey) continue;
         const existing = identities.get(p.identityKey);
         identities.set(p.identityKey, {
           identityKey: p.identityKey,
           name: existing?.name ?? p.name,
+          description: [existing?.description, p.biography?.text]
+            .filter(Boolean)
+            .join(" ")
+            .slice(-1200),
           aliases: [
             ...new Set<string>([
               ...(existing?.aliases ?? []),

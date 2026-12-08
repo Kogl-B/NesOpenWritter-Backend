@@ -384,7 +384,7 @@ test("a deceased replacement is a mention, not a participant, even if the model 
     true,
   );
   assert.equal(again.events[0]!.mentions.length, 1);
-  assert.deepEqual(again,r);
+  assert.deepEqual(again, r);
 });
 test("mentioned figures do not become actors; actual actors retain their evidence", () => {
   const raw = {
@@ -449,7 +449,82 @@ test("short identity references and uniquely grounded names resolve on the serve
   );
 });
 
-test('canonicalizing a verified nickname preserves event links to that person',()=>{
- const raw={characters:[{name:'Тётка',identityKey:'p1',sourceId:'s1'}],events:[{name:'Сон',description:'Тётка уснула.',sourceId:'s1',participants:[{name:'Тётка',sourceId:'s1'}]}],materials:[],tables:[]};
- const result=checkedBookExtraction(JSON.stringify(raw),'Тётка уснула.',[{name:'Каштанка',aliases:['Тётка'],identityKey:'dog'}],true);assert.equal(result.characters[0]!.name,'Каштанка');assert.deepEqual(result.events[0]!.characters,['Каштанка']);
+test("canonicalizing a verified nickname preserves event links to that person", () => {
+  const raw = {
+    characters: [{ name: "Тётка", identityKey: "p1", sourceId: "s1" }],
+    events: [
+      {
+        name: "Сон",
+        description: "Тётка уснула.",
+        sourceId: "s1",
+        participants: [{ name: "Тётка", sourceId: "s1" }],
+      },
+    ],
+    materials: [],
+    tables: [],
+  };
+  const result = checkedBookExtraction(
+    JSON.stringify(raw),
+    "Тётка уснула.",
+    [{ name: "Каштанка", aliases: ["Тётка"], identityKey: "dog" }],
+    true,
+  );
+  assert.equal(result.characters[0]!.name, "Каштанка");
+  assert.deepEqual(result.events[0]!.characters, ["Каштанка"]);
+});
+
+test("descriptive unnamed labels remain valid after saving and re-reading", () => {
+  const raw = {
+    ...empty,
+    characters: [
+      { name: "мохнатый старый пудель с бельмом на глазу", sourceId: "s1" },
+    ],
+  };
+  const source =
+    "Прибежал мохнатый старый пудель, которого она видела днём, с бельмом на глазу.";
+  const first = checkedBookExtraction(JSON.stringify(raw), source, [], true);
+  first.characters[0]!.identityKey = "poodle";
+  assert.doesNotThrow(() =>
+    checkedBookExtraction(
+      JSON.stringify(first),
+      source,
+      [{ name: first.characters[0]!.name, identityKey: "poodle", aliases: [] }],
+      true,
+    ),
+  );
+});
+
+test("new unqualified roles that may duplicate a known person require identity review", () => {
+  const known = [
+    {
+      identityKey: "trainer",
+      name: "Незнакомец",
+      aliases: [],
+      description: "Новый хозяин собаки, учит животных.",
+    },
+  ];
+  const source = "Хозяин покормил собаку.";
+  assert.throws(
+    () =>
+      checkedBookExtraction(
+        JSON.stringify({
+          ...empty,
+          characters: [{ name: "хозяин", sourceId: "s1" }],
+        }),
+        source,
+        known,
+        true,
+      ),
+    /BOOK_IDENTITY_ROLE_REVIEW_REQUIRED/,
+  );
+  const result = checkedBookExtraction(
+    JSON.stringify({
+      ...empty,
+      characters: [{ name: "Незнакомец", identityKey: "p1", sourceId: "s1" }],
+    }),
+    source,
+    known,
+    true,
+  );
+  assert.equal(result.characters[0]!.identityKey, "trainer");
 });

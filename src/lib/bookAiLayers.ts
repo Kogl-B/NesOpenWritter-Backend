@@ -409,6 +409,44 @@ export async function mutateAiLayer(
           "AI_LAYER_NOT_REVERTED",
           "Сначала отмените применённый слой",
         );
+      if (action === "apply" && layer.changes.length === 0) {
+        const latest = await tx.aiJob.findFirst({
+          where: {
+            projectId: job.projectId,
+            status: "done",
+            kind: "text",
+            result: { path: ["qualityVersion"], equals: 4 },
+            AND: [
+              { request: { path: ["purpose"], equals: "book-extract" } },
+              {
+                request: {
+                  path: ["sourceChapterId"],
+                  equals: obj(job.request).sourceChapterId,
+                },
+              },
+              {
+                request: {
+                  path: ["context"],
+                  equals: obj(job.request).context,
+                },
+              },
+            ],
+          },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          select: { id: true, createdAt: true },
+        });
+        if (
+          latest &&
+          latest.id !== job.id &&
+          (latest.createdAt > job.createdAt ||
+            (+latest.createdAt === +job.createdAt && latest.id > job.id))
+        )
+          throw new LayerHttpError(
+            409,
+            "AI_LAYER_SUPERSEDED",
+            "Есть более свежий результат этой главы. Старый черновик доступен для просмотра; примените новую обработку.",
+          );
+      }
       if (action !== "discard") {
         const before = await layerSnapshot(tx, rootId),
           root = await tx.project.findUniqueOrThrow({

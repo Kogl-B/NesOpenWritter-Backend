@@ -63,6 +63,16 @@ export const aiChangeLayerRoutes: FastifyPluginAsync = async (app) => {
           result: true,
         },
       });
+      const newest = new Map<string, string>();
+      const sourceKey = (j: any) =>
+        JSON.stringify([
+          j.projectId,
+          obj(j.request).sourceChapterId,
+          obj(j.request).context,
+        ]);
+      for (const j of jobs)
+        if (obj(j.result).qualityVersion === 4 && !newest.has(sourceKey(j)))
+          newest.set(sourceKey(j), j.id);
       return {
         pending,
         layers: await Promise.all(
@@ -87,7 +97,13 @@ export const aiChangeLayerRoutes: FastifyPluginAsync = async (app) => {
               layer,
               extraction: r.extraction,
               qualityVersion: r.qualityVersion ?? 1,
-              validationError: r.validationError ?? null,
+              validationError:
+                r.validationError ??
+                (layer.state === "draft" &&
+                newest.has(sourceKey(j)) &&
+                newest.get(sourceKey(j)) !== j.id
+                  ? "Есть более свежий результат этой главы. Этот старый черновик доступен для просмотра."
+                  : null),
               applyError: r.applyError ?? null,
             };
           }),

@@ -201,6 +201,29 @@ test("AI layers: draft, atomic apply, idempotency, protected undo/reapply, refer
     assert.equal((await list()).json().pending, 1);
     await prisma.aiJob.delete({ where: { id: pendingJob.id } });
     assert.equal((await list()).json().pending, 0);
+    const older = await prisma.aiJob.create({
+      data: {
+        userId,
+        projectId: book.id,
+        kind: "text",
+        status: "done",
+        createdAt: new Date("2000-01-01"),
+        request: {
+          purpose: "book-extract",
+          sourceChapterId: chapter.id,
+          context: source,
+        },
+        result: { qualityVersion: 4, extraction: evidence(extraction) },
+      },
+    });
+    const superseded = await app.inject({
+      method: "POST",
+      url: `/api/projects/${book.id}/ai-change-layers/${older.id}/apply`,
+      headers: { cookie, origin: "http://127.0.0.1:5173" },
+      payload: { revision: 0 },
+    });
+    assert.equal(superseded.statusCode, 409, superseded.body);
+    assert.equal(superseded.json().code, "AI_LAYER_SUPERSEDED");
     const draft = await prepareBookExtractionLayer(userId, job.id);
     assert.equal(draft.state, "draft");
     assert.equal(
@@ -469,7 +492,7 @@ test("AI layers: draft, atomic apply, idempotency, protected undo/reapply, refer
       two = (await list(cookie, one.next)).json();
     const allIds = [...one.layers, ...two.layers].map((x: any) => x.id);
     assert.equal(new Set(allIds).size, allIds.length);
-    assert.equal(allIds.length, 57);
+    assert.equal(allIds.length, 58);
     assert.equal(two.next, null);
     const final = await prisma.project.findUniqueOrThrow({
       where: { id: root.id },
