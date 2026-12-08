@@ -265,7 +265,7 @@ export function sourceCatalog(source: string) {
   return result;
 }
 function nameMentioned(name: string, source: string) {
-  const norm = (s: string) => s.toLocaleLowerCase("ru").replace(/ё/gu, "е");
+  const norm = (s: string) => s.normalize("NFC").replace(/[\u0300\u0301]/gu, "").toLocaleLowerCase("ru").replace(/ё/gu, "е");
   const words = norm(name).match(/[\p{L}\p{N}]+/gu) ?? [];
   if (!words.length) return false;
   const stems = words.map((w) =>
