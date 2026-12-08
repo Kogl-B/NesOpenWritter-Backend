@@ -1,3 +1,7 @@
+import {reportBookProcessingFailure} from '../bookProcessingFailure.js';
+import { BOOK_EXTRACT_PURPOSE, BOOK_EXTRACT_TOKENS, bookExtractionMessages, checkedBookExtraction } from './bookExtract.js';
+import {checkedSpellingReview} from './spellingReview.js';
+import {captureError} from '../sentry.js';
 import { CHARACTER_DRAFT_PURPOSE, CHARACTER_DRAFT_TOKENS, characterDraftContext, characterDraftMessages, parseCharacterDraft } from './characterDraft.js';
 import { z } from 'zod';
 
@@ -20,6 +24,7 @@ export const completeSchema = z.object({
     'chapter-write',
     'character-create',
     CHARACTER_DRAFT_PURPOSE,
+    BOOK_EXTRACT_PURPOSE,
     'item-create',
     'location-create',
     'chapter-check',
@@ -32,11 +37,12 @@ export const completeSchema = z.object({
     continuityPurpose,
   ]),
   instruction: z.string().trim().max(2000).default(''),
-  context: z.string().max(20000).default(''),
+  context: z.string().max(120000).default(''),
   selection: z.string().max(8000).default(''),
   projectId: z.string().min(1).max(40).optional(),
   continuityMode: z.enum(['basic', 'world']).optional(),
   requestId: z.string().uuid().optional(),
+  sourceChapterId: z.string().max(80).optional(),
 });
 
 export type CompleteInput = z.infer<typeof completeSchema>;
@@ -165,15 +171,17 @@ function messages(input: CompleteInput): ChatMessage[] {
 }
 
 export function validateComplete(input: CompleteInput): string | null {
+  if (input.purpose !== continuityPurpose && input.context.length > 20000) return 'Слишком длинный текст';
   if (input.purpose === CHARACTER_DRAFT_PURPOSE && (!input.projectId || !input.requestId || !input.instruction)) return 'Укажите проект и описание персонажа';
   if (input.purpose === continuityPurpose) {
     if (!input.projectId || !input.continuityMode) return 'Выберите книгу и режим проверки';
     return (input.selection || input.context).trim() ? null : 'Нечего проверять';
   }
+  if(input.purpose===BOOK_EXTRACT_PURPOSE&&(!input.projectId||!input.sourceChapterId||!input.requestId||!input.context.trim()))return 'Выберите главу и текст для обработки';
   if (input.purpose === 'ask' && !input.instruction) return 'Напишите вопрос';
   if (input.purpose === 'rewrite' && !input.selection && !input.context) return 'Выделите фрагмент в рукописи';
   if (CHECKS.has(input.purpose) && !input.context && !input.selection) return 'Нечего проверять';
-  if (input.purpose !== 'world-table' && input.purpose !== 'timeline-extract' && input.context.length > 8000) return 'Слишком длинный текст';
+  if (input.purpose !== BOOK_EXTRACT_PURPOSE && input.purpose !== 'world-table' && input.purpose !== 'timeline-extract' && input.context.length > 8000) return 'Слишком длинный текст';
   if (input.purpose === 'world-table' && !input.context.trim()) return 'В файле нет текста для таблицы';
   return null;
 }
@@ -221,6 +229,13 @@ export function characterDraftReserveCents(provider: Parameters<typeof continuit
   return Math.ceil(withMarkup(costUsdMicros(usage, { ...provider, inputMissUsdPerM: Math.max(provider.inputMissUsdPerM, provider.inputHitUsdPerM) }, true, provider.peakMultiplier), provider.chargeMultiplier) / 10_000);
 }
 
+/** Two bounded attempts, including the first response in a correction request. */
+export function bookExtractReserveCents(provider: Parameters<typeof continuityReserveCents>[1]) {
+ const promptTokens=300_000,completionTokens=BOOK_EXTRACT_TOKENS*2;
+ const usage={promptTokens,completionTokens,totalTokens:promptTokens+completionTokens,cacheHitTokens:0,cacheMissTokens:promptTokens};
+ return Math.ceil(withMarkup(costUsdMicros(usage,{...provider,inputMissUsdPerM:Math.max(provider.inputMissUsdPerM,provider.inputHitUsdPerM)},true,provider.peakMultiplier),provider.chargeMultiplier)/10_000);
+}
+
 /** Доводит текстовую генерацию и возвращает тот же ответ, что раньше отдавал один запрос. */
 export async function performComplete(userId: string, email: string, raw: unknown, continuityJobId?: string): Promise<Record<string, unknown>> {
   const input = completeSchema.parse(raw);
@@ -228,7 +243,8 @@ export async function performComplete(userId: string, email: string, raw: unknow
   if (problem) throw new AiHttpError(400, problem);
   const continuity = input.purpose === continuityPurpose;
   const characterDraft = input.purpose === CHARACTER_DRAFT_PURPOSE;
-  const reserved = continuity || characterDraft;
+  const bookExtract = input.purpose === BOOK_EXTRACT_PURPOSE;
+  const reserved = continuity || characterDraft || bookExtract;
   if (reserved && !continuityJobId) throw new AiHttpError(409, 'Запустите проверку заново для резервирования оплаты.');
   const provider = await refuseTextStart(userId, email, !reserved);
   const status = await resolveAccountStatus(userId, email);
@@ -260,13 +276,25 @@ export async function performComplete(userId: string, email: string, raw: unknow
       baseUrl: provider.baseUrl,
       apiKey,
       model: provider.model,
-      messages: characterDraft ? characterDraftMessages(input.instruction, draftContext) : sources ? continuityMessages(sources) : messages(input),
-      maxTokens: characterDraft ? CHARACTER_DRAFT_TOKENS : continuity ? CONTINUITY_OUTPUT_TOKENS : input.purpose === 'world-table' ? 8000 : input.purpose === 'timeline-extract' ? 4500 : input.purpose === 'proofread' ? 1600 : CHECKS.has(input.purpose) || input.purpose === 'ask' ? 700 : input.purpose.endsWith('-create') ? 400 : 700,
-      temperature: continuity ? 0 : input.purpose === 'world-table' || input.purpose === 'timeline-extract' || CHECKS.has(input.purpose) || input.purpose === 'ask' ? 0.2 : 0.8,
-      timeoutMs: characterDraft ? 120_000 : continuity && world ? 120_000 : input.purpose === 'world-table' || input.purpose === 'timeline-extract' ? 120_000 : undefined,
+      messages: bookExtract ? bookExtractionMessages(manuscript) : characterDraft ? characterDraftMessages(input.instruction, draftContext) : sources ? continuityMessages(sources) : messages(input),
+      maxTokens: bookExtract ? BOOK_EXTRACT_TOKENS : characterDraft ? CHARACTER_DRAFT_TOKENS : continuity ? CONTINUITY_OUTPUT_TOKENS : input.purpose === 'world-table' ? 8000 : input.purpose === 'timeline-extract' ? 4500 : input.purpose === 'proofread' ? 1600 : CHECKS.has(input.purpose) || input.purpose === 'ask' ? 700 : input.purpose.endsWith('-create') ? 400 : 700,
+      temperature: bookExtract || continuity ? 0 : input.purpose === 'world-table' || input.purpose === 'timeline-extract' || CHECKS.has(input.purpose) || input.purpose === 'ask' ? 0.2 : 0.8,
+      timeoutMs: bookExtract ? 180_000 : characterDraft ? 120_000 : continuity && world ? 120_000 : input.purpose === 'world-table' || input.purpose === 'timeline-extract' ? 120_000 : undefined,
     });
   } catch (err) {
     throw new AiHttpError(502, err instanceof Error ? err.message : 'DeepSeek не ответил');
+  }
+  // One bounded repair, still checked against the exact saved source. Both usages are billed together.
+  if(bookExtract)try{checkedBookExtraction(result.text,manuscript)}catch(validation){
+    const correction=await completeDeepSeek({baseUrl:provider.baseUrl,apiKey,model:provider.model,messages:[...bookExtractionMessages(manuscript),{role:'assistant',content:result.text},{role:'user',content:'Исправь JSON. Проверка нашла: '+String(validation)+'. Сверь КАЖДУЮ quote с исходником. Копируй точную непрерывную цитату. Если факт не подтверждается, убери его. Не сокращай цитаты многоточием. Верни весь исправленный JSON.'}],maxTokens:BOOK_EXTRACT_TOKENS,temperature:0,timeoutMs:180000});
+    for(const key of ['promptTokens','completionTokens','totalTokens','cacheHitTokens','cacheMissTokens']as const)correction.usage[key]+=result.usage[key];
+    result=correction;
+  }
+  if(input.purpose==='proofread')try {result.text=checkedSpellingReview(result.text,input.selection||input.context);}catch(error){
+    const scope={code:'SPELLING_REVIEW_INVALID',severity:'critical',taskId:'tm-0w3gr',projectId:input.projectId,jobId:continuityJobId};
+    console.error(JSON.stringify(scope));captureError(error,scope);
+    await prisma.appErrorReport.create({data:{userId,page:'/projects/'+(input.projectId??'')+'/manuscript',message:JSON.stringify(scope)}});
+    throw new AiHttpError(502,error instanceof Error?error.message:'Неверный ответ проверки орфографии');
   }
   const real = costUsdMicros(result.usage, provider, isPeakHour(), provider.peakMultiplier);
   const charged = withMarkup(real, provider.chargeMultiplier);
@@ -280,6 +308,11 @@ export async function performComplete(userId: string, email: string, raw: unknow
     peakMultiplier: provider.peakMultiplier,
     costUsdMicros: charged,
   };
+  if (bookExtract && continuityJobId) {
+    let extraction;try{extraction=checkedBookExtraction(result.text,manuscript)}catch(error){await reportBookProcessingFailure(userId,input.projectId!,continuityJobId,'BOOK_EXTRACTION_INVALID',error);throw error}
+    if(!result.usage.totalTokens)throw new AiHttpError(502,'Нет квитанции ИИ');
+    return finishContinuityJob(continuityJobId,userId,{text:'Обработка главы завершена',extraction},usage,since,limit);
+  }
   if (sources && continuityJobId) {
     const review = checkedContinuity(sources, result.text);
     if (!review || (!review.issues.length && review.rejected > 0) || !result.usage.totalTokens) {

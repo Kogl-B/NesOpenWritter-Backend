@@ -1,0 +1,6 @@
+import{test}from'node:test';import assert from'node:assert/strict';import{assertAiHoldSummary}from'./holdSummary.js';import{reportInvariantFailure,CLIENT_INVARIANT_CODES}from'../invariantFailure.js';
+const held={_continuityHold:{version:1,wallet:true,cents:35}};
+test('hold detector trips on omitted money and accepts healthy/settled/quota cases',()=>{assert.throws(()=>assertAiHoldSummary(0,[held]),/резерв/);assert.doesNotThrow(()=>assertAiHoldSummary(35,[held]));assert.doesNotThrow(()=>assertAiHoldSummary(0,[{_continuityHold:{version:1,wallet:false,cents:0}}]));assert.doesNotThrow(()=>assertAiHoldSummary(0,[]));assert.throws(()=>assertAiHoldSummary(-1,[held]))});
+test('critical invariant is stored and sends a deduplicated operator alert',async()=>{const calls:any[]=[];const db={appErrorReport:{create:async(a:any)=>{calls.push(a);return{id:'error'}}},user:{findMany:async()=>[{id:'operator'}]},notification:{createMany:async(a:any)=>{calls.push(a);return{count:1}}}};await reportInvariantFailure('test','AI_HOLD_SUMMARY_MISMATCH','run',Error('test'),db as any);assert(calls[0].data.message.includes('critical'));assert.equal(calls[1].data[0].userId,'operator');assert.equal(calls[1].skipDuplicates,true)});
+
+test('client query invariant is accepted by the operator reporting path',()=>assert(CLIENT_INVARIANT_CODES.has('BLACKLIST_QUERY_INVALID')));

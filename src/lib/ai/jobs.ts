@@ -1,3 +1,6 @@
+import {reportBookProcessingFailure} from '../bookProcessingFailure.js';
+import { prepareBookExtractionLayer } from '../bookAiLayers.js';
+import { BOOK_EXTRACT_PURPOSE } from './bookExtract.js';
 import { CHARACTER_DRAFT_PURPOSE } from './characterDraft.js';
 import type { Prisma } from '@prisma/client';
 import { ZodError } from 'zod';
@@ -8,7 +11,7 @@ import { getProjectAccess } from '../access.js';
 import { timelineInputChanged } from '../timeline/publication.js';
 import { extractTimeline } from '../timeline/extraction.js';
 import { AiHttpError } from './aiError.js';
-import { completeSchema, continuityReserveCents, characterDraftReserveCents, performComplete, refuseTextStart, validateComplete } from './completeWork.js';
+import { completeSchema, continuityReserveCents, bookExtractReserveCents, characterDraftReserveCents, performComplete, refuseTextStart, validateComplete } from './completeWork.js';
 import { continuityPurpose } from './continuity.js';
 import { continuityHold, failContinuityJob, findContinuityRetry, reserveContinuityJob } from './continuityWallet.js';
 import { performCover, performImage, refuseImageStart } from './imageWork.js';
@@ -111,6 +114,7 @@ function noticeOf(job: { id: string; userId: string; projectId: string; kind: st
       href: book,
     };
   }
+  if(asRecord(job.request)?.purpose===BOOK_EXTRACT_PURPOSE)return{title:result.applyError?'Обработка главы требует внимания':'Обработка главы завершена',body:result.applyError?'Ответ ИИ сохранён, но заполнение проекта не удалось. Откройте отчёт.':'Слой изменений сохранён. Просмотрите его и примените во вкладке «Слои ИИ».',href:book+'/reports?tab=ai-layers'};
   if (job.kind === 'text') {
     return {
       title: 'Текст ИИ готов',
@@ -147,10 +151,11 @@ function noticeOf(job: { id: string; userId: string; projectId: string; kind: st
 async function runClaimed(id: string): Promise<void> {
   const job = await prisma.aiJob.findUnique({ where: { id } });
   if (!job || job.status !== 'running') return;
-  const paidContinuity = job.kind === 'text' && [continuityPurpose, CHARACTER_DRAFT_PURPOSE].includes(String(asRecord(job.request)?.purpose));
+  const paidContinuity = job.kind === 'text' && [continuityPurpose, CHARACTER_DRAFT_PURPOSE, BOOK_EXTRACT_PURPOSE].includes(String(asRecord(job.request)?.purpose));
   let settled = false;
   try {
     const result = await dispatch(job);
+    if(asRecord(job.request)?.purpose===BOOK_EXTRACT_PURPOSE){try{result.aiLayer=await prepareBookExtractionLayer(job.userId,job.id)}catch(error){result.applyError=error instanceof Error?error.message:String(error);await prisma.aiJob.update({where:{id:job.id},data:{result:result as Prisma.InputJsonValue}});await reportBookProcessingFailure(job.userId,job.projectId,job.id,'BOOK_EXTRACTION_LAYER_SAVE_FAILED',error)}}
     if (paidContinuity) {
       // Задача, квитанция и расчёт уже записаны вместе. Сбой уведомления их не меняет.
       waiters.get(id)?.resolve({ id, status: 'done', result, error: '' });
@@ -241,12 +246,12 @@ function releaseTimelineJob(id: string, notBefore: number) {
 export async function startAiJobs(): Promise<void> {
   const restartMessage = 'Сервер перезапустился во время генерации. Запустите её ещё раз.';
   const runningContinuity = await prisma.aiJob.findMany({
-    where: { status: 'running', kind: 'text', OR: [continuityPurpose, CHARACTER_DRAFT_PURPOSE].map(purpose => ({ request: { path: ['purpose'], equals: purpose } })) },
+    where: { status: 'running', kind: 'text', OR: [continuityPurpose, CHARACTER_DRAFT_PURPOSE, BOOK_EXTRACT_PURPOSE].map(purpose => ({ request: { path: ['purpose'], equals: purpose } })) },
     select: { id: true, userId: true },
   });
   for (const row of runningContinuity) await failContinuityJob(row.id, row.userId, restartMessage);
   await prisma.aiJob.updateMany({
-    where: { status: 'running', NOT: { kind: 'text', OR: [continuityPurpose, CHARACTER_DRAFT_PURPOSE].map(purpose => ({ request: { path: ['purpose'], equals: purpose } })) } },
+    where: { status: 'running', NOT: { kind: 'text', OR: [continuityPurpose, CHARACTER_DRAFT_PURPOSE, BOOK_EXTRACT_PURPOSE].map(purpose => ({ request: { path: ['purpose'], equals: purpose } })) } },
     data: {
       status: 'failed',
       error: restartMessage,
@@ -287,7 +292,7 @@ export async function enqueueAiJob(input: {
   request: Record<string, unknown>;
 }): Promise<{ id: string; done: Promise<AiJobView> }> {
   let row: { id: string };
-  if (input.kind === 'text' && [continuityPurpose, CHARACTER_DRAFT_PURPOSE].includes(String(input.request.purpose))) {
+  if (input.kind === 'text' && [continuityPurpose, CHARACTER_DRAFT_PURPOSE, BOOK_EXTRACT_PURPOSE].includes(String(input.request.purpose))) {
     const normalized = completeSchema.parse(input.request);
     const issue = validateComplete(normalized);
     if (issue) throw new AiHttpError(400, issue);
@@ -297,7 +302,7 @@ export async function enqueueAiJob(input: {
     const matching = await findContinuityRetry(input.userId, normalized);
     if (matching) return { id: matching.id, done: waitForReplay(input.userId, matching.id) };
     const provider = await refuseTextStart(input.userId, input.email, false);
-    const reserved = await reserveContinuityJob(input.userId, input.projectId, normalized, normalized.purpose === CHARACTER_DRAFT_PURPOSE ? characterDraftReserveCents(provider) : continuityReserveCents(normalized, provider));
+    const reserved = await reserveContinuityJob(input.userId, input.projectId, normalized, normalized.purpose===BOOK_EXTRACT_PURPOSE?bookExtractReserveCents(provider):normalized.purpose===CHARACTER_DRAFT_PURPOSE ? characterDraftReserveCents(provider) : continuityReserveCents(normalized, provider));
     if (reserved.existing) return { id: reserved.id, done: waitForReplay(input.userId, reserved.id) };
     row = reserved;
   } else {
@@ -378,4 +383,47 @@ export async function recoverCharacterDraftJobs() {
   const waiting = await prisma.aiJob.findMany({ where: { ...where, status: 'queued' }, select: { id: true } });
   for (const row of waiting) queued.add(row.id);
   void pump();
+}
+
+/** All frames are accepted atomically; a repeated batch never pays twice. */
+export async function enqueueIllustrationBatch(input:{userId:string;projectId:string;batchId:string;requests:Record<string,unknown>[]}) {
+  const role=await getProjectAccess(input.projectId,input.userId);
+  if(!role||role==='viewer')throw new AiHttpError(403,'Нет права создавать иллюстрации');
+  // Completed batches can be read even after the balance has been spent.
+  const previous=await prisma.aiJob.findMany({where:{userId:input.userId,projectId:input.projectId,request:{path:['illustrationBatchId'],equals:input.batchId}},select:{id:true}});
+  if(previous.length)return previous;
+  await refuseImageStart(input.userId);
+  const rows=await prisma.$transaction(async tx=>{
+    await tx.$queryRaw`SELECT id FROM users WHERE id=${input.userId} FOR UPDATE`;
+    const existing=await tx.aiJob.findMany({where:{userId:input.userId,projectId:input.projectId,request:{path:['illustrationBatchId'],equals:input.batchId}},select:{id:true}});
+    if(existing.length)return existing;
+    const result:Array<{id:string}>=[];
+    for(const request of input.requests)result.push(await tx.aiJob.create({data:{userId:input.userId,projectId:input.projectId,kind:'image',status:'queued',request:request as Prisma.InputJsonValue},select:{id:true}}));
+    return result;
+  });
+  for(const row of rows)queued.add(row.id);
+  void pump().catch(error=>console.error('CHAPTER_ILLUSTRATION_QUEUE_FAILED',{batchId:input.batchId,error}));
+  return rows;
+}
+
+/** Personal images: serialize retries per account so one request cannot be charged twice. */
+export async function enqueuePersonalPhoto(userId: string, request: Record<string, unknown>, fingerprint: string) {
+  const requestId = String(request.requestId);
+  const existing = await prisma.aiJob.findFirst({ where: { userId, kind: 'image', request: { path: ['requestId'], equals: requestId } }, select: { id: true, request: true } });
+  const replay = (row: { id: string; request: unknown }) => {
+    if (asRecord(row.request)?.fingerprint !== fingerprint) throw new AiHttpError(409, 'Запрос с этим номером уже содержит другие параметры');
+    return row.id;
+  };
+  if (existing) return replay(existing);
+  await refuseImageStart(userId);
+  const id = await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+    const match = await tx.aiJob.findFirst({ where: { userId, kind: 'image', request: { path: ['requestId'], equals: requestId } }, select: { id: true, request: true } });
+    if (match) return replay(match);
+    const row = await tx.aiJob.create({ data: { userId, projectId: '', kind: 'image', request: { ...request, fingerprint } as Prisma.InputJsonValue }, select: { id: true } });
+    return row.id;
+  });
+  queued.add(id);
+  void pump();
+  return id;
 }

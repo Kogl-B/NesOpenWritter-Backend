@@ -196,6 +196,7 @@ const chapterKindEnum = z.enum(['chapter', 'scene']);
 export const chapterStageEnum = z.enum(['new', 'writing', 'done', 'checked', 'published', 'scheduled']);
 
 export const chapterCreateSchema = z.object({
+  autoNumber: z.boolean().optional(),
   parentId: nullableId,
   kind: chapterKindEnum,
   firstScene: z.boolean().optional(),

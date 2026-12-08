@@ -23,7 +23,7 @@ export function quotaViolation(
   )
     return {
       code: "PROJECT_LIMIT_REACHED",
-      message: `На тарифе «${tier.name}» доступна ${tier.projectLimit} вселенная. Уже используется: ${usage.projects}. Существующие данные сохранены.`,
+      message: `На тарифе «${tier.name}» доступно проектов: ${tier.projectLimit}. Уже используется: ${usage.projects}. Существующие данные сохранены.`,
     };
   if (
     tier.bookLimit != null &&

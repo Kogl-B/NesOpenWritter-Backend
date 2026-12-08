@@ -1,3 +1,8 @@
+import {createHash} from 'node:crypto';
+import {editorialBookSettings} from '../lib/bookSettings.js';
+import {configuredBookSettings,setBookCycle,enforceCycleEntry} from '../lib/bookConfiguration.js';
+import { authorizeProjectDeletion } from '../lib/projectDeletionSecurity.js';
+import { rootHasBook } from '../lib/universeLifecycle.js';
 import {assertBookQuota}from'../lib/bookQuota.js';
 import { trashProject } from '../lib/projectTrash.js';
 import { projectTransaction } from '../lib/projectTransaction.js';
@@ -14,7 +19,7 @@ import { projectCreateSchema, projectUpdateSchema } from '../lib/schemas.js';
 import { bookStatusNotices } from '../lib/notify/drafts.js';
 import { writeNotices } from '../lib/notify/deliver.js';
 import { directoryCard, directoryLocation } from '../lib/worldDirectory.js';
-import { applyWorldCellChanges, applyWorldReaderRules, applyWorldTableChanges, preserveWorldReaderRules } from '../lib/worldTableChanges.js';
+import { worldContentRevision, applyWorldCellChanges, applyWorldReaderRules, applyWorldTableChanges, preserveWorldReaderRules } from '../lib/worldTableChanges.js';
 import { withoutPrivateWorldData, readWorldInbox, worldNoteInput } from '../lib/worldInbox.js';
 import { factInput, objectOf, readWorldFacts, updateFact } from '../lib/worldFacts.js';
 import { chapterBlocks } from '../lib/publish/text.js';
@@ -29,6 +34,7 @@ const worldExport = z.object({
 
 const worldTableId = z.string().min(1).max(200);
 const worldTableChanges = z.object({
+  expectedRevisions:z.array(z.object({id:worldTableId,revision:z.string().max(8000000)})).max(40).default([]),
   upsert: z.array(z.object({ id: worldTableId }).passthrough()).max(40),
   remove: z.array(worldTableId).max(40),
   cells: z.array(z.object({
@@ -70,7 +76,7 @@ export const projectRoutes: FastifyPluginAsync = async (app) => {
         ],
       },
       orderBy: { updatedAt: 'desc' },
-      include: { _count: { select: { books: { where: { deletedAt: null } } } } },
+      include: { _count: { select: { books: { where: { deletedAt: null } }, chapters: true } } },
     });
     // роль текущего пользователя в каждом проекте (для read-only режима Читателя)
     const collabs = await prisma.projectCollaborator.findMany({
@@ -83,7 +89,7 @@ export const projectRoutes: FastifyPluginAsync = async (app) => {
         ...p,
         settings: withoutPrivateWorldData(p.settings),
         universeName: p.universeName ?? p.name,
-        bookCount: 1 + p._count.books,
+        bookCount: (rootHasBook(p.settings, p._count.chapters) ? 1 : 0) + p._count.books,
         myRole: p.ownerId === req.user!.id ? 'owner' : roleByProject.get(p.id) ?? 'viewer',
       })),
     };
@@ -97,14 +103,14 @@ export const projectRoutes: FastifyPluginAsync = async (app) => {
       input.settings.timelineAnalysis = chronology;
     }
     const project = await prisma.$transaction(async tx => {
-      await assertBookQuota(tx,req.user!.id,{projects:1,books:1});
+      await assertBookQuota(tx,req.user!.id,{projects:1,books:0});
       return tx.project.create({
       data: {
         ownerId: req.user!.id,
         name: input.name,
         universeName: input.name,
         description: input.description ?? null,
-        settings: toJson(settingsRecord(withoutPrivateWorldData(input.settings))),
+        settings: toJson({ ...settingsRecord(withoutPrivateWorldData(input.settings)), universeOnly: true }),
       },
     });
     });
@@ -138,42 +144,41 @@ export const projectRoutes: FastifyPluginAsync = async (app) => {
     const universe = await prisma.project.findUnique({
       where: { id: universeId },
       select: {
-        id: true, name: true, universeName: true, settings: true,
+        id: true, name: true, universeName: true, settings: true, _count: { select: { chapters: true } },
         books: { where: { deletedAt: null }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, name: true, settings: true } },
       },
     });
     if (!universe) return reply.status(404).send({ error: 'Проект не найден' });
     return {
       id: universe.id, name: universe.universeName ?? universe.name,
-      books: [universe, ...universe.books].map(({ id, name, settings }) => ({
+      books: [...(rootHasBook(universe.settings, universe._count.chapters) ? [universe] : []), ...universe.books].map(({ id, name, settings }) => ({
         id, name, cover: typeof settingsRecord(settings).cover === 'string' ? settingsRecord(settings).cover : '', structure: settingsRecord(settings).structure === 'chapters' ? 'chapters' : 'chapters-scenes',
       })),
     };
   });
 
   app.post<{ Params: { id: string } }>('/api/projects/:id/books', async (req, reply) => {
-    const requested = await prisma.project.findFirst({
-      where: { id: req.params.id, ownerId: req.user!.id },
-      select: { id: true, universeId: true },
-    });
-    if (!requested) return reply.status(404).send({ error: 'Проект не найден' });
-    const input = z.object({
-      name: z.string().trim().min(1).max(200),
-      structure: z.enum(['chapters-scenes', 'chapters']).default('chapters-scenes'),
-    }).parse(req.body);
-    const book = await prisma.$transaction(async tx => {
+    const input=z.object({name:z.string().trim().min(1).max(200),structure:z.enum(['chapters-scenes','chapters']).default('chapters-scenes'),details:editorialBookSettings.optional(),requestId:z.string().uuid().optional()}).parse(req.body);
+    if(input.details&&input.details.name!==input.name)return reply.code(400).send({error:'Название книги не совпадает с настройками.'});
+    const signature=createHash('sha256').update(JSON.stringify(input)).digest('hex');
+    const result=await prisma.$transaction(async tx=>{
+      await tx.$queryRaw`SELECT id FROM users WHERE id=${req.user!.id} FOR UPDATE`;
+      const requested=await tx.project.findFirst({where:{id:req.params.id,ownerId:req.user!.id,deletedAt:null},select:{id:true,universeId:true}});
+      if(!requested)throw Object.assign(new Error('Проект не найден'),{statusCode:404});
+      const rootId=requested.universeId??requested.id;
+      const parent=await tx.project.findFirst({where:{id:rootId,ownerId:req.user!.id,universeId:null,deletedAt:null}});
+      if(!parent)throw Object.assign(new Error('Вселенная не найдена'),{statusCode:404});
+      if(input.requestId){const existing=await tx.project.findFirst({where:{ownerId:req.user!.id,universeId:rootId,settings:{path:['bookCreation','requestId'],equals:input.requestId}}});if(existing){if(settingsRecord(settingsRecord(existing.settings).bookCreation).signature!==signature)throw Object.assign(new Error('Этот запрос уже создал книгу с другими настройками. Обновите список книг.'),{statusCode:409});return {book:existing,reused:true};}}
       await assertBookQuota(tx,req.user!.id);
-      const parent=await tx.project.findFirst({where:{id:requested.universeId??requested.id,ownerId:req.user!.id,deletedAt:null}});
-      if(!parent)throw Object.assign(new Error("Вселенная не найдена"),{statusCode:404});
-      return tx.project.create({
-      data: {
-        ownerId: req.user!.id, universeId: requested.universeId ?? requested.id,
-        name: input.name, settings: { structure: input.structure },
-      },
-      select: { id: true, name: true },
-    });
-    });
-    return reply.status(201).send({ book });
+      let settings:Record<string,unknown>={structure:input.structure,...(input.requestId?{bookCreation:{requestId:input.requestId,signature}}:{})};
+
+      const book=await tx.project.create({data:{ownerId:req.user!.id,universeId:rootId,name:input.name,description:input.details?.description??null,settings:toJson(settings)}});
+      await setBookCycle(tx,req.user!.id,rootId,book.id,input.details?.cycleSelection);
+      let saved=await tx.project.findUniqueOrThrow({where:{id:book.id}});
+      if(input.details){const finalSettings=configuredBookSettings(saved.settings,input.details);await enforceCycleEntry(tx,req.user!.id,book.id,settingsRecord(finalSettings.catalog));saved=await tx.project.update({where:{id:book.id},data:{settings:toJson(finalSettings)}});}
+      return {book:saved,reused:false};
+    },{timeout:15000});
+    return reply.code(result.reused?200:201).send({book:result.book});
   });
 
   app.get<{ Params: { id: string } }>('/api/projects/:id/manuscript-directory', async (req, reply) => {
@@ -323,12 +328,14 @@ export const projectRoutes: FastifyPluginAsync = async (app) => {
       const id = req.params.id;
       const userId = req.user!.id;
       const changes = worldTableChanges.parse(req.body);
+      const access=await getProjectAccess(id,userId);if(!access||access==='viewer')return reply.status(403).send({error:'Нет права изменять материал'});
       const result = await projectTransaction(async (tx) => {
         const [row] = await tx.$queryRaw<Array<{ tables: unknown }>>`
           SELECT settings->'worldTables' AS tables FROM projects
-          WHERE id = ${id} AND "ownerId" = ${userId} FOR UPDATE
+          WHERE id = ${id} FOR UPDATE
         `;
         if (!row) return null;
+        for(const expected of changes.expectedRevisions){const previous=Array.isArray(row.tables)?row.tables.find((t:any)=>t.id===expected.id):null;if(!previous||worldContentRevision(previous)!==expected.revision)return{issue:'Материал изменился в другом окне или при обработке книги. Скопируйте свои правки и обновите страницу.'}as const;}
         const { tables, upsert } = applyWorldTableChanges(row.tables, changes);
         if (tables.length > Math.max(40, Array.isArray(row.tables) ? row.tables.length : 0)) {
           return { issue: 'В проекте уже 40 таблиц' } as const;
@@ -482,8 +489,9 @@ export const projectRoutes: FastifyPluginAsync = async (app) => {
     return { project: project && { ...project, settings: withoutPrivateWorldData(project.settings) } };
   });
 
-  app.delete<{ Params: { id: string } }>('/api/projects/:id', async (req, reply) => {
-    if (!await trashProject(req.params.id, req.user!.id)) return reply.code(404).send({ error: 'Проект не найден' });
+  app.delete<{ Params: { id: string } }>('/api/projects/:id', { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const proof = await authorizeProjectDeletion(req);
+    if (!await trashProject(req.params.id, req.user!.id, proof)) return reply.code(404).send({ error: 'Проект не найден' });
     return reply.status(204).send();
   });
 };

@@ -267,7 +267,7 @@ function storedPlace(kind: string): PhotoPlace {
 export async function collectAccountPhotos(userId: string, filters?: PhotoFilters) {
   await syncStoredFiles(userId).catch(() => {});
   const base = env.R2_PUBLIC_BASE_URL ?? '';
-  const [user, levels, projects, characters, items, files, chapters, posts, jobs] = await Promise.all([
+  const [user, levels, projects, characters, items, files, chapters, posts, jobs, titles] = await Promise.all([
     prisma.user.findUnique({
       where: { id: userId },
       select: { image: true, settings: true, updatedAt: true },
@@ -320,11 +320,11 @@ export async function collectAccountPhotos(userId: string, filters?: PhotoFilter
           OR body LIKE '%.gif%'
         )
     `,
-    prisma.aiJob.findMany({
-      where: { userId, status: 'done', kind: { in: ['image', 'cover'] } },
-      select: { kind: true, projectId: true, request: true, result: true },
-      orderBy: { createdAt: 'asc' },
-    }),
+    prisma.$queryRaw<Array<{kind:string;projectId:string;request:unknown;result:unknown}>>`
+      SELECT kind,"projectId",request - 'reference' AS request,result FROM ai_jobs
+      WHERE "userId"=${userId} AND status='done' AND kind IN ('image','cover') ORDER BY "createdAt" ASC
+    `,
+    prisma.photoShare.findMany({ where: { userId }, select: { href: true, title: true } }),
   ]);
   const at = user?.updatedAt.toISOString() ?? new Date(0).toISOString();
   const settings = record(user?.settings);
@@ -423,5 +423,11 @@ export async function collectAccountPhotos(userId: string, filters?: PhotoFilter
     const href = photoHref(result.href ?? result.src, base);
     if (href) generation.set(href, { place: generationPlace(job.kind, job.request), projectId: job.projectId || undefined });
   }
-  return filterAccountPhotos([photos], filters, generation, projectNames);
+  const displayTitles = new Map<string,string>();
+  for (const job of jobs) {
+    const request = record(job.request), result = record(job.result);
+    if (request.galleryArea === 'personal' && typeof request.prompt === 'string') displayTitles.set(photoHref(result.href ?? result.src,base),request.prompt.slice(0,160));
+  }
+  for (const row of titles) if (row.title.trim()) displayTitles.set(row.href,row.title.trim());
+  return filterAccountPhotos([photos.map(photo => ({ ...photo, title: displayTitles.get(photo.href) ?? photo.title }))], filters, generation, projectNames);
 }

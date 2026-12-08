@@ -126,3 +126,10 @@ export function applyWorldCellChanges(tables: unknown[], changes: WorldCellChang
   });
   return applied === changes.length ? result : null;
 }
+
+/** Stable revision of content and formatting; canvas positions do not invalidate editing. */
+export function worldContentRevision(value:unknown):string {
+ const t=(value&&typeof value==='object'?value:{})as Record<string,any>;
+ const canonical=(v:any):any=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
+ return JSON.stringify(canonical([t.document??null,(t.columns??[]).map((c:any)=>[c.id,c.name]),(t.rows??[]).map((r:any)=>[r.id,r.cells]),t.richDocument??null]));
+}

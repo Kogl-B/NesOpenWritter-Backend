@@ -1,3 +1,4 @@
+import {assertSystemStarter} from './systemStarterIntegrity.js';
 import definition from './defaultSystem.json' with { type: 'json' };
 import type { SystemFile } from './systemPages.js';
 export const DEFAULT_SYSTEM_ID = 'system-default';
@@ -9,7 +10,7 @@ export function freezeSystemDefinition<T>(value:T):T {
 }
 const canonical=freezeSystemDefinition(definition);
 /** Callers receive their own detached document, never a reference to the canonical template. */
-export function defaultSystemDocument():SystemFile {return structuredClone(canonical) as unknown as SystemFile;}
+export function defaultSystemDocument():SystemFile {const document=structuredClone(canonical) as unknown as SystemFile;assertSystemStarter(document);return document;}
 export function isDefaultSystemIdentity(value:unknown):boolean {return typeof value==='string' && (value===DEFAULT_SYSTEM_ID || value.startsWith('default:'));}
 /** Reserve template identities at every write boundary, including imports and nested settings. */
 export function assertUserSystemWrite(input:unknown):void {

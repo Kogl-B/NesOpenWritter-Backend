@@ -7,8 +7,8 @@ export function installDefaultSystemGuard(app:FastifyInstance) {
  const sent=new Map<string,number>();
  app.addHook('preHandler',async req=>{if(!['GET','HEAD','OPTIONS'].includes(req.method)){assertUserSystemWrite(req.params);assertUserSystemWrite(req.body);}});
  app.addHook('onError',async(req,_reply,error)=>{
-  if((error as Error & {code?:string}).code!==DEFAULT_SYSTEM_CODE)return;
-  const scope={code:DEFAULT_SYSTEM_CODE,severity:'critical',projectId:(req.params as any)?.projectId,requestId:req.id,route:req.routeOptions.url,taskId:'tm-f08sl'};
+  if(![DEFAULT_SYSTEM_CODE,'SYSTEM_STARTER_INCOMPLETE'].includes((error as Error & {code?:string}).code??''))return;
+  const scope={code:(error as any).code,severity:'critical',projectId:(req.params as any)?.projectId,requestId:req.id,route:req.routeOptions.url,taskId:(error as any).code==='SYSTEM_STARTER_INCOMPLETE'?'tm-0w3gr':'tm-f08sl'};
   req.log.error(scope,'Blocked write to the immutable default system');captureError(error,scope);
   if(!req.user)return;
   const key=req.user.id+':'+scope.projectId,now=Date.now();if(now-(sent.get(key)??0)<20_000)return;

@@ -74,6 +74,17 @@
           "base": 100,
           "max": 100,
           "showUnit": false
+        },
+        {
+          "key": "hpregen",
+          "order": 1,
+          "shown": true,
+          "style": "plain",
+          "base": 0,
+          "max": 100,
+          "showUnit": true,
+          "icon": "RefreshCw",
+          "hint": "Восстановление очков здоровья за минуту времени истории. Не таймер реального времени."
         }
       ],
       "title": "Здоровье"
@@ -163,8 +174,87 @@
       "parentId": "default:rpg",
       "enabled": true,
       "order": 7,
-      "params": [],
-      "title": "Характеристики"
+      "params": [
+        {
+          "key": "str",
+          "order": 0,
+          "shown": true,
+          "style": "plain",
+          "base": 1,
+          "max": 100,
+          "showUnit": false,
+          "coefficient": 1,
+          "icon": "Swords"
+        },
+        {
+          "key": "dex",
+          "order": 1,
+          "shown": true,
+          "style": "plain",
+          "base": 1,
+          "max": 100,
+          "showUnit": false,
+          "coefficient": 1,
+          "icon": "Feather"
+        },
+        {
+          "key": "end",
+          "order": 2,
+          "shown": true,
+          "style": "plain",
+          "base": 1,
+          "max": 100,
+          "showUnit": false,
+          "coefficient": 1,
+          "icon": "Heart"
+        },
+        {
+          "key": "int",
+          "order": 3,
+          "shown": true,
+          "style": "plain",
+          "base": 1,
+          "max": 100,
+          "showUnit": false,
+          "coefficient": 1,
+          "icon": "BookOpen"
+        },
+        {
+          "key": "wil",
+          "order": 4,
+          "shown": true,
+          "style": "plain",
+          "base": 1,
+          "max": 100,
+          "showUnit": false,
+          "coefficient": 1,
+          "icon": "Shield"
+        },
+        {
+          "key": "att",
+          "order": 5,
+          "shown": true,
+          "style": "plain",
+          "base": 1,
+          "max": 100,
+          "showUnit": false,
+          "coefficient": 1,
+          "icon": "Crosshair"
+        },
+        {
+          "key": "cha",
+          "order": 6,
+          "shown": true,
+          "style": "plain",
+          "base": 1,
+          "max": 100,
+          "showUnit": false,
+          "coefficient": 1,
+          "icon": "Crown"
+        }
+      ],
+      "title": "Характеристики",
+      "baseTraitsVersion": 1
     },
     {
       "id": "default:rpgCoefficients",
@@ -245,6 +335,54 @@
       "name": "Регенерация",
       "kind": "meter",
       "unit": "ед./мин"
+    },
+    {
+      "key": "str",
+      "name": "Сила",
+      "kind": "meter",
+      "unit": null
+    },
+    {
+      "key": "dex",
+      "name": "Ловкость",
+      "kind": "meter",
+      "unit": null
+    },
+    {
+      "key": "end",
+      "name": "Выносливость",
+      "kind": "meter",
+      "unit": null
+    },
+    {
+      "key": "int",
+      "name": "Интеллект",
+      "kind": "meter",
+      "unit": null
+    },
+    {
+      "key": "wil",
+      "name": "Воля",
+      "kind": "meter",
+      "unit": null
+    },
+    {
+      "key": "att",
+      "name": "Внимательность",
+      "kind": "meter",
+      "unit": null
+    },
+    {
+      "key": "cha",
+      "name": "Харизма",
+      "kind": "meter",
+      "unit": null
+    },
+    {
+      "key": "hpregen",
+      "name": "Регенерация здоровья",
+      "kind": "meter",
+      "unit": "хп/мин"
     }
   ]
 }

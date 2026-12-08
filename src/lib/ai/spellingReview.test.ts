@@ -1,0 +1,3 @@
+import test from'node:test';import assert from'node:assert/strict';import{checkedSpellingReview}from'./spellingReview.js';
+test('отклоняет битый JSON и выдуманные цитаты вместо ложного успеха',()=>{for(const r of ['error','{}','{"issues":{}}',JSON.stringify({issues:[{quote:'вымысел',kind:'spelling',note:'Ошибка',fix:'текст'}]})])assert.throws(()=>checkedSpellingReview(r,'Исходный текст'));});
+test('пропускает подтвержденные замечания и корректный чистый ответ',()=>{const r={issues:[{quote:'Севодня',kind:'spelling',note:'Опечатка',fix:'Сегодня'}]};assert.deepEqual(JSON.parse(checkedSpellingReview('```json\n'+JSON.stringify(r)+'\n```','Севодня тепло')),r);assert.equal(checkedSpellingReview('{"issues":[]}','Сегодня тепло'),'{"issues":[]}');});

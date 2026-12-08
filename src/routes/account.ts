@@ -12,6 +12,7 @@ import { changeServicePlan, serviceAccess } from '../lib/serviceSubscriptions.js
 
 const planUpdateSchema = z.object({
   plan: z.string().trim().min(1).max(32),
+  months: z.union([z.literal(1), z.literal(3), z.literal(6), z.literal(12)]).default(1),
   payment: z.object({ requestId: z.string().uuid(), amountCents: z.number().int().positive() }).optional(),
 });
 
@@ -181,7 +182,7 @@ export const accountRoutes: FastifyPluginAsync = async (app) => {
     if (!isTierId(input.plan)) {
       return reply.status(400).send({ error: `Неизвестный тариф: ${input.plan}` });
     }
-    const result = await changeServicePlan(prisma, req.user!.id, input.plan, input.payment);
+    const result = await changeServicePlan(prisma, req.user!.id, input.plan, input.payment, input.months);
     if ('error' in result) return reply.status(result.status).send({ error: result.error });
     const usage = await getUsageInfo(req.user!.id);
     const tier = getTier(usage.plan);

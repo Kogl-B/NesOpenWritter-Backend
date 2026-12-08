@@ -1,3 +1,4 @@
+import{CLIENT_INVARIANT_CODES,alertInvariantOperators}from'../lib/invariantFailure.js';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 
@@ -33,6 +34,8 @@ export const errorReportRoutes: FastifyPluginAsync = async (app) => {
       },
       select: { id: true },
     });
+    let scope:Record<string,unknown>={};try{scope=JSON.parse(input.message)}catch{}
+    if(scope.severity==='critical'&&typeof scope.code==='string'&&CLIENT_INVARIANT_CODES.has(scope.code))await alertInvariantOperators(scope.code,req.user!.id+':'+String(scope.sourceId??report.id));
     return reply.status(201).send({ report });
   });
 

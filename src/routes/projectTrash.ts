@@ -1,3 +1,4 @@
+import { authorizeProjectDeletion } from '../lib/projectDeletionSecurity.js';
 import type { FastifyPluginAsync } from 'fastify';
 import { prisma } from '../lib/prisma.js';
 import { expiresAt, purgeProject, restoreProject, TRASH_DAYS } from '../lib/projectTrash.js';
@@ -17,13 +18,15 @@ export const projectTrashRoutes: FastifyPluginAsync = async app => {
     if (result === 'missing') return reply.code(404).send({ error: 'Запись не найдена в корзине.' });
     return reply.code(204).send();
   });
-  app.delete<{ Params: { id: string } }>('/api/projects/:id/permanent', async (req, reply) => {
-    if (!await purgeProject(req.params.id, req.user!.id)) return reply.code(404).send({ error: 'Запись не найдена в корзине.' });
+  app.delete<{ Params: { id: string } }>('/api/projects/:id/permanent', { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const proof = await authorizeProjectDeletion(req);
+    if (!await purgeProject(req.params.id, req.user!.id, undefined, proof)) return reply.code(404).send({ error: 'Запись не найдена в корзине.' });
     return reply.code(204).send();
   });
-  app.delete('/api/projects/trash', async (req, reply) => {
+  app.delete('/api/projects/trash', { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const proof = await authorizeProjectDeletion(req);
     const rows = await prisma.project.findMany({ where: { ownerId: req.user!.id, deletedAt: { not: null } }, select: { id: true } });
-    for (const row of rows) await purgeProject(row.id, req.user!.id);
+    for (const row of rows) await purgeProject(row.id, req.user!.id, undefined, proof);
     return reply.code(204).send();
   });
 };

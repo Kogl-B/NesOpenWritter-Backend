@@ -1,3 +1,4 @@
+import {chapterTitle} from '../lib/chapterTools.js';
 import { settingsRecord, universeProjectId } from '../lib/universe.js';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 
@@ -177,12 +178,15 @@ export const chapterRoutes: FastifyPluginAsync = async (app) => {
       } catch (err) {
         return reply.status(400).send({ error: err instanceof Error ? err.message : 'Статус главы не подходит' });
       }
-      const chapter = await prisma.chapter.create({
+      const chapter = await prisma.$transaction(async tx=>{
+        await tx.$queryRaw`SELECT id FROM projects WHERE id=${req.params.projectId} FOR UPDATE`;
+        const title=input.autoNumber && input.kind==='chapter' ? chapterTitle(await tx.chapter.findMany({where:{projectId:req.params.projectId,kind:'chapter'},select:{title:true}})) : input.title;
+        return tx.chapter.create({
         data: {
           projectId: req.params.projectId,
           parentId: input.parentId ?? null,
           kind: input.kind,
-          title: input.title,
+          title,
           summary: input.summary ?? null,
           content: toJson(input.content),
           orderIndex: input.orderIndex ?? 0,
@@ -202,6 +206,7 @@ export const chapterRoutes: FastifyPluginAsync = async (app) => {
           } } }),
         },
         include: { children: true },
+      });
       });
       if (input.content && isTimelineReady(chapter.stage)) await queueTimelineAfterSave(req, chapter.id);
       const { children, ...record } = chapter;

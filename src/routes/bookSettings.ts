@@ -1,3 +1,5 @@
+import {configuredBookSettings,setBookCycle,enforceCycleEntry} from '../lib/bookConfiguration.js';
+import { rootHasBook } from '../lib/universeLifecycle.js';
 import type { FastifyPluginAsync } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { editorialBookSettings, universePresentation, bookSettingsRecord } from '../lib/bookSettings.js';
@@ -46,12 +48,12 @@ export const bookSettingsRoutes: FastifyPluginAsync = async (app) => {
     if (!selected) return reply.code(404).send({error:'Проект не найден.'});
     const rootId = selected.universeId ?? selected.id;
     const rows = await prisma.$queryRaw<Array<{id:string;name:string;universeName:string|null;description:string|null;settings:unknown}>>`
-      SELECT id,name,"universeName",description,jsonb_build_object('cover',settings->'cover','structure',settings->'structure') AS settings
-      FROM projects WHERE id=${rootId} OR "universeId"=${rootId} ORDER BY "createdAt",id
+      SELECT id,name,"universeName",description,jsonb_build_object('cover',settings->'cover','structure',settings->'structure','universeOnly',settings->'universeOnly') AS settings
+      FROM projects WHERE (id=${rootId} OR "universeId"=${rootId}) AND "deletedAt" IS NULL ORDER BY "createdAt",id
     `;
     const root = rows.find(row=>row.id===rootId);
     if (!root) return reply.code(404).send({error:'Проект не найден.'});
-    return {id:rootId,name:root.universeName??root.name,myRole,description:root.description,books:[root,...rows.filter(row=>row.id!==rootId)].map(row=>universeBookPreview(row,rootId,env.R2_PUBLIC_BASE_URL))};
+    return {id:rootId,name:root.universeName??root.name,myRole,description:root.description,books:[...(rootHasBook(root.settings, await prisma.chapter.count({where:{projectId:rootId}}))?[root]:[]),...rows.filter(row=>row.id!==rootId)].map(row=>universeBookPreview(row,rootId,env.R2_PUBLIC_BASE_URL))};
   });
 
   app.get<{ Params: {id:string;bookId:string} }>('/api/projects/:id/universe-cover/:bookId', async (req, reply) => {
@@ -89,7 +91,7 @@ export const bookSettingsRoutes: FastifyPluginAsync = async (app) => {
       `;
       if (!rows.some(row => row.id === id)) return 'missing';
       const previous = presentation(rows.find(row => row.id === id)!.settings, rows);
-      input = { ...input, cover: input.cover ?? previous.cover ?? '', cycles: input.cycles.map(cycle => ({ ...cycle, cover: cycle.cover ?? previous.cycles.find(old => old.id === cycle.id)?.cover ?? '' })) };
+      input = { ...input, appearance: input.appearance ?? previous.appearance, cover: input.cover ?? previous.cover ?? '', cycles: input.cycles.map(cycle => ({ ...cycle, cover: cycle.cover ?? previous.cycles.find(old => old.id === cycle.id)?.cover ?? '' })) };
       const ids = new Set(rows.map(row => row.id));
       if (input.cycles.some(cycle => cycle.bookIds.some(book => !ids.has(book)))) return 'foreign';
       const order = new Map(input.cycles.flatMap(cycle => cycle.bookIds.map((book, index) =>
@@ -132,31 +134,12 @@ export const bookSettingsRoutes: FastifyPluginAsync = async (app) => {
         SELECT name, settings, "universeId", "universeName" FROM projects WHERE id = ${id} AND "ownerId" = ${req.user!.id} FOR UPDATE
       `;
       if (!row) return null;
-      const settings = bookSettingsRecord(row.settings);
+      const previousStatus = bookSettingsRecord(bookSettingsRecord(row.settings).catalog).status;
+      await setBookCycle(tx, req.user!.id, row.universeId ?? id, id, input.cycleSelection);
+      const current = await tx.project.findUniqueOrThrow({where:{id},select:{settings:true}});
+      const settings = configuredBookSettings(current.settings, input);
       const catalog = bookSettingsRecord(settings.catalog);
-      const previousStatus = catalog.status;
-      settings.catalog = {
-        ...catalog, published: input.visibility === 'public', visibility: input.visibility,
-        form: input.form, coauthors: input.coauthors, genres: input.genres,
-        tags: [...new Set(input.tags)], authorNote: input.authorNote, status: input.status, adult: input.adult,
-        ...(catalog.cycle && input.cycleBranch !== undefined ? { cycleBranch: input.cycleBranch } : {}),
-        ...(catalog.cycle && input.cycleEntry !== undefined ? { cycleEntry: input.cycleEntry } : {}),
-      };
-      settings.readerAccess = {
-        ...bookSettingsRecord(settings.readerAccess), protectCopy: input.protectCopy,
-        download: input.download, allowDownload: input.download !== 'none', comments: input.comments,
-      };
-      settings.cover = input.cover;
-      if (input.cycleEntry && typeof catalog.cycle === 'string' && catalog.cycle.trim()) {
-        const scope = typeof catalog.cycleId === 'string' && catalog.cycleId
-          ? Prisma.sql`settings #>> '{catalog,cycleId}' = ${catalog.cycleId}`
-          : Prisma.sql`COALESCE(settings #>> '{catalog,cycleId}', '') = '' AND btrim(settings #>> '{catalog,cycle}') = ${catalog.cycle.trim()}`;
-        await tx.$executeRaw`
-          UPDATE projects SET settings = jsonb_set(settings, '{catalog,cycleEntry}', 'false'::jsonb)
-          WHERE "ownerId" = ${req.user!.id} AND id <> ${id} AND ${scope}
-            AND settings #> '{catalog,cycleEntry}' = 'true'::jsonb
-        `;
-      }
+      await enforceCycleEntry(tx, req.user!.id, id, catalog);
       const project = await tx.project.update({ where: { id }, data: {
         name: input.name, description: input.description, settings: json(settings),
         ...(!row.universeId && { universeName: row.universeName ?? row.name }),

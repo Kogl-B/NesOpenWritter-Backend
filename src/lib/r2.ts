@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { DeleteObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, DeleteObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 import { env } from './env.js';
@@ -111,7 +111,7 @@ export async function presignPersonalUpload(opts: {
 /** Кладёт байты сам и возвращает публичный адрес. Без адреса результат генерации некуда отдать. */
 export async function putPublicObject(opts: {
   userId: string;
-  projectId: string;
+  projectId: string | null;
   kind: string;
   filename: string;
   contentType: string;
@@ -121,7 +121,9 @@ export async function putPublicObject(opts: {
     throw Object.assign(new Error('Хранилище картинок не настроено'), { statusCode: 503 });
   }
   const safeName = opts.filename.replace(/[^a-zA-Z0-9._-]/g, '_') || 'photo.jpg';
-  const key = `users/${opts.userId}/projects/${opts.projectId}/${opts.kind}/${Date.now()}-${safeName}`;
+  const key = opts.projectId
+    ? `users/${opts.userId}/projects/${opts.projectId}/${opts.kind}/${Date.now()}-${safeName}`
+    : `users/${opts.userId}/photos/${Date.now()}-${randomUUID()}-${safeName}`;
   await getClient().send(new PutObjectCommand({
     Bucket: env.R2_BUCKET,
     Key: key,
@@ -170,3 +172,13 @@ export async function listUserObjects(userId: string): Promise<Array<{ key: stri
 
 /** Only server-owned keys from a failed atomic upload. */
 export async function removePublicObject(key:string):Promise<void>{await getClient().send(new DeleteObjectCommand({Bucket:env.R2_BUCKET,Key:key}));}
+
+/** Read a bounded owned image for authenticated downloads without browser CORS dependence. */
+export async function readOwnedImage(userId: string, key: string) {
+  if (!key.startsWith(`users/${userId}/`) || key.includes('..')) throw Object.assign(new Error('Фото не найдено'), { statusCode: 404 });
+  const object = await getClient().send(new GetObjectCommand({ Bucket: env.R2_BUCKET, Key: key }));
+  if (!object.Body || !object.ContentLength || object.ContentLength > 24 * 1024 * 1024) throw Object.assign(new Error('Недопустимый размер фото'), { statusCode: 413 });
+  const contentType = object.ContentType?.split(';')[0] ?? '';
+  if (!['image/png','image/jpeg','image/webp','image/gif'].includes(contentType)) throw Object.assign(new Error('Это не изображение'), { statusCode: 415 });
+  return { bytes: Buffer.from(await object.Body.transformToByteArray()), contentType };
+}

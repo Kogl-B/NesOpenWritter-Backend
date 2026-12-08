@@ -1,0 +1,348 @@
+import { extractedTablePosition } from "./bookTablePlacement.js";
+import { createHash } from "node:crypto";
+import type { Prisma } from "@prisma/client";
+import { bookExtractionSchema } from "./ai/bookExtract.js";
+export const obj = (v: unknown): Record<string, any> =>
+  v && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, any>)
+    : {};
+export function manuscriptText(v: unknown): string {
+  const n = obj(v);
+  if (typeof n.text === "string") return n.text;
+  const parts = Array.isArray(n.content) ? n.content.map(manuscriptText) : [];
+  return (
+    parts.join(n.type === "doc" ? "\n\n" : "") +
+    (n.type === "hardBreak" ? "\n" : "")
+  );
+}
+export function chapterText(
+  chapter: { id: string; content: unknown },
+  all: Array<{ parentId: string | null; content: unknown }>,
+) {
+  return [
+    manuscriptText(chapter.content),
+    ...all
+      .filter((c) => c.parentId === chapter.id)
+      .map((c) => manuscriptText(c.content)),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+const identity = (s: string) =>
+  s
+    .normalize("NFKC")
+    .toLocaleLowerCase("ru")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+function table(
+  title: string,
+  columns: string[],
+  rows: string[][],
+  id: string,
+  index: number,
+  document?: string,
+) {
+  return {
+    id,
+    title,
+    columns: columns.map((name, i) => ({
+      id: "c" + i,
+      name,
+      kind: "text",
+      width: 240,
+      options: [],
+    })),
+    rows: rows.map((cells, i) => ({
+      id: id + "-r" + i,
+      eventId: "",
+      locationId: "",
+      cells: Object.fromEntries(cells.map((v, j) => ["c" + j, v])),
+    })),
+    titleColumnId: "c0",
+    coverColumnId: "",
+    descriptionColumnId: "c1",
+    pictureColumnIds: [],
+    view: "sheet",
+    cardColumns: 2,
+    readList: 180,
+    readFrame: null,
+    x: 60 + (index % 4) * 640,
+    y: 60 + Math.floor(index / 4) * 540,
+    w: 620,
+    h: 500,
+    ...(document ? { document } : {}),
+  };
+}
+/** Writes extraction inside the caller's locked transaction. Layer journaling owns commit. */
+export async function writeBookExtraction(
+  tx: Prisma.TransactionClient,
+  job: { id: string; projectId: string; request: unknown; result: unknown },
+  rootId: string,
+) {
+  const jobId = job.id,
+    result = obj(job.result);
+  const input = obj(job.request),
+    unit = await tx.chapter.findFirst({
+      where: {
+        id: String(input.sourceChapterId),
+        projectId: job.projectId,
+      },
+    });
+  if (!unit) throw Error("Исходная глава удалена");
+  const chapters = await tx.chapter.findMany({
+    where: { projectId: job.projectId },
+    orderBy: { orderIndex: "asc" },
+    select: { id: true, parentId: true, content: true },
+  });
+  if (chapterText(unit, chapters) !== input.context)
+    throw Error(
+      "Текст главы изменился после запуска. Извлечённое сохранено в отчёте; запустите обработку актуального текста.",
+    );
+  const extraction = bookExtractionSchema.parse(result.extraction);
+  const [root] = await tx.$queryRaw<
+    Array<{ settings: unknown }>
+  >`SELECT settings FROM projects WHERE id=${rootId} FOR UPDATE`;
+  if (!root) throw Error("Вселенная не найдена");
+  const settings = obj(root.settings),
+    people = await tx.character.findMany({ where: { projectId: rootId } }),
+    byName = new Map<string, (typeof people)[number]>();
+  for (const p of people) {
+    byName.set(identity(p.name), p);
+    for (const alias of obj(p.metadata).aliases ?? [])
+      byName.set(identity(alias), p);
+  }
+  const ids = new Map<string, string>(),
+    counts = {
+      charactersCreated: 0,
+      charactersUpdated: 0,
+      eventsCreated: 0,
+      materialsCreated: 0,
+      tablesCreated: 0,
+    };
+  const source = (quote: string) => ({
+    jobId,
+    bookId: job.projectId,
+    chapterId: unit.id,
+    quote,
+  });
+  for (const c of extraction.characters) {
+    const generic =
+      /^(?:рассказчик|доктор|врач|мать|отец|жена|генеральша|прислуга|дети|горничная|извозчик|урядник|тётка|няня|просители)$/iu.test(
+        c.name,
+      );
+    const existing = generic
+      ? people.find(
+          (p) =>
+            [c.name, ...c.aliases].some(
+              (n) =>
+                identity(n) === identity(p.name) ||
+                obj(p.metadata).aliases?.some(
+                  (a: string) => identity(a) === identity(n),
+                ),
+            ) &&
+            obj(p.metadata).bookSources?.some(
+              (s: any) => s.bookId === job.projectId && s.chapterId === unit.id,
+            ),
+        )
+      : [c.name, ...c.aliases]
+          .map((n) => byName.get(identity(n)))
+          .find(Boolean);
+    const meta = { ...obj(existing?.metadata) },
+      descriptions = { ...obj(meta.descriptions) };
+    for (const key of [
+      "appearance",
+      "habits",
+      "peculiarities",
+      "outlook",
+    ] as const) {
+      if (c[key] && !descriptions[key]) descriptions[key] = c[key]!.text;
+    }
+    meta.descriptions = descriptions;
+    meta.aliases = [
+      ...new Set([
+        ...(Array.isArray(meta.aliases) ? meta.aliases : []),
+        ...c.aliases,
+      ]),
+    ];
+    meta.bookSources = [
+      ...(Array.isArray(meta.bookSources) ? meta.bookSources : []),
+      source(c.quote),
+    ].slice(-100);
+    let saved;
+    if (existing) {
+      saved = await tx.character.update({
+        where: { id: existing.id },
+        data: {
+          metadata: meta as Prisma.InputJsonValue,
+          ...(!existing.biography && c.biography
+            ? { biography: c.biography.text }
+            : {}),
+        },
+      });
+      counts.charactersUpdated++;
+    } else {
+      saved = await tx.character.create({
+        data: {
+          projectId: rootId,
+          name: c.name,
+          biography: c.biography?.text ?? "",
+          metadata: meta as Prisma.InputJsonValue,
+          aiCreated: true,
+        },
+      });
+      counts.charactersCreated++;
+      people.push(saved);
+    }
+    for (const n of [c.name, ...c.aliases]) {
+      ids.set(n, saved.id);
+      byName.set(identity(n), saved);
+    }
+  }
+  for (const e of extraction.events) {
+    const key = createHash("sha256")
+      .update(unit.id + "\n" + e.quote + "\n" + e.name)
+      .digest("hex");
+    if (
+      await tx.timelineEvent.findFirst({
+        where: {
+          projectId: rootId,
+          metadata: { path: ["bookExtractionKey"], equals: key },
+        },
+      })
+    )
+      continue;
+    await tx.timelineEvent.create({
+      data: {
+        projectId: rootId,
+        name: e.name,
+        description: e.description,
+        at: e.at,
+        metadata: {
+          bookExtractionKey: key,
+          source: source(e.quote),
+        } as Prisma.InputJsonValue,
+        characters: {
+          create: e.characters.flatMap((n) =>
+            ids.has(n) ? [{ characterId: ids.get(n)! }] : [],
+          ),
+        },
+      },
+    });
+    counts.eventsCreated++;
+  }
+  const tables = Array.isArray(settings.worldTables)
+    ? structuredClone(settings.worldTables)
+    : [];
+  const stableId = (key: string) =>
+    "book-" +
+    createHash("sha256")
+      .update(job.projectId + "\n" + key)
+      .digest("hex")
+      .slice(0, 20);
+  const ensureCapacity = () => {
+    if (tables.length >= 40)
+      throw Error(
+        "На холсте уже 40 таблиц. Освободите место и повторите заполнение из отчёта.",
+      );
+  };
+  for (const m of extraction.materials) {
+    const id = stableId("materials");
+    let t = tables.find((t) => t.id === id);
+    if (!t) {
+      ensureCapacity();
+      t = table(
+        "Материалы книги",
+        ["Заголовок", "Текст"],
+        [],
+        id,
+        tables.length,
+        "sections",
+      );
+      t.columns = [
+        {
+          id: "title",
+          name: "Заголовок",
+          kind: "text",
+          width: 240,
+          options: [],
+        },
+        {
+          id: "body",
+          name: "Текст",
+          kind: "text",
+          width: 400,
+          options: [],
+        },
+        {
+          id: "section",
+          name: "Раздел",
+          kind: "text",
+          width: 100,
+          options: [],
+        },
+      ];
+      t.titleColumnId = "title";
+      t.descriptionColumnId = "body";
+      Object.assign(t, extractedTablePosition(settings, tables));
+      tables.push(t);
+    }
+    const rowId = stableId(unit.id + m.title + m.quote);
+    if (t.rows.some((r: any) => r.id === rowId)) continue;
+    if (t.rows.length >= 500)
+      throw Error(
+        "Материалы книги достигли 500 строк. Сохраните отчёт и освободите место.",
+      );
+    t.rows.push({
+      id: rowId,
+      eventId: "",
+      locationId: "",
+      cells: {
+        title: unit.title + " · " + m.title,
+        body: m.text,
+        section: rowId,
+      },
+      source: source(m.quote),
+    });
+    counts.materialsCreated++;
+  }
+  for (const extracted of extraction.tables) {
+    const id = stableId(extracted.title + JSON.stringify(extracted.columns));
+    let t = tables.find((t) => t.id === id);
+    if (!t) {
+      ensureCapacity();
+      t = table(extracted.title, extracted.columns, [], id, tables.length);
+      Object.assign(t, extractedTablePosition(settings, tables));
+      tables.push(t);
+      counts.tablesCreated++;
+    }
+    for (const row of extracted.rows) {
+      const rowId = stableId(
+        unit.id + extracted.title + row.quote + JSON.stringify(row.cells),
+      );
+      if (t.rows.some((r: any) => r.id === rowId)) continue;
+      if (t.rows.length >= 500)
+        throw Error(
+          "Таблица «" +
+            t.title +
+            "» достигла 500 строк. Освободите место и повторите заполнение.",
+        );
+      t.rows.push({
+        id: rowId,
+        eventId: "",
+        locationId: "",
+        cells: Object.fromEntries(row.cells.map((v, j) => ["c" + j, v])),
+        source: source(row.quote),
+      });
+    }
+  }
+  await tx.project.update({
+    where: { id: rootId },
+    data: {
+      settings: {
+        ...settings,
+        worldTables: tables,
+      } as Prisma.InputJsonValue,
+    },
+  });
+  return counts;
+}

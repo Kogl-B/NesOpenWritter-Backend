@@ -1,3 +1,5 @@
+import{assertAiHoldSummary,AiHoldSummaryError}from'./holdSummary.js';
+import{reportInvariantFailure}from'../invariantFailure.js';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 
@@ -22,7 +24,7 @@ export function continuityHold(resultData: unknown): Hold | undefined {
 type SerializedRequest = Record<string, unknown>;
 function equivalentRequest(first: unknown, second: SerializedRequest) {
   const saved = settingsRecord(first);
-  return ['purpose', 'projectId', 'continuityMode', 'context', 'selection', 'instruction'].every((key) => saved[key] === second[key]);
+  return ['purpose', 'projectId', 'sourceChapterId', 'continuityMode', 'context', 'selection', 'instruction'].every((key) => saved[key] === second[key]);
 }
 
 export async function findContinuityRetry(userId: string, input: SerializedRequest, db: Pick<typeof prisma, 'aiJob'> = prisma) {
@@ -128,19 +130,21 @@ export async function failContinuityJob(jobId: string, userId: string, error: st
   });
 }
 
-export async function continuityWalletAmounts(userId: string) {
-  const [row] = await prisma.$queryRaw<Array<{ available: number; held: bigint }>>`
+export async function continuityWalletAmounts(userId:string){
+ try{return await prisma.$transaction(async tx=>{
+  const [row] = await tx.$queryRaw<Array<{ available: number; held: bigint }>>`
     SELECT u."aiBalanceCents" AS available, COALESCE((
       SELECT SUM((j.result->'_continuityHold'->>'cents')::int)
       FROM ai_jobs j
       WHERE j."userId" = u.id AND j.kind = 'text' AND j.status IN ('queued','running')
-        AND j.request->>'purpose' IN ('continuity-check', 'character-draft')
         AND j.result->'_continuityHold'->>'version' = '1'
         AND jsonb_typeof(j.result->'_continuityHold'->'cents') = 'number'
     ), 0)::bigint AS held
     FROM users u WHERE u.id = ${userId}
   `;
-  return { availableAiCents: row?.available ?? 0, reservedAiCents: Number(row?.held ?? 0) };
+  const holds=await tx.aiJob.findMany({where:{userId,kind:'text',status:{in:['queued','running']},result:{path:['_continuityHold','version'],equals:1}},select:{result:true}});
+  const reservedAiCents=Number(row?.held??0);assertAiHoldSummary(reservedAiCents,holds.map(h=>h.result));return{availableAiCents:row?.available??0,reservedAiCents};
+ },{isolationLevel:'RepeatableRead'})}catch(error){if(error instanceof AiHoldSummaryError)await reportInvariantFailure(userId,error.code,userId,error);throw error}
 }
 
 export async function chargedContinuityReceipts(userId: string, ids: string[]) {

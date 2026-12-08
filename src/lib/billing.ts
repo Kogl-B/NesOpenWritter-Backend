@@ -1,7 +1,6 @@
+import { paymentIncident } from './paymentIncident.js';
 import type { PaymentOrder } from '@prisma/client';
 import { prisma } from './prisma.js';
-import { logger } from './logger.js';
-import { captureError } from './sentry.js';
 import { lockWallets } from './wallet.js';
 import { getTier, isTierId } from './tiers.js';
 import { paidServiceAccess, serviceAccess } from './serviceSubscriptions.js';
@@ -29,16 +28,7 @@ export function publicOrder(order: PaymentOrder) {
   const { requestId: _requestId, providerId: _providerId, paymentReference: _reference, reviewedBy: _reviewer, ...value } = order;
   return value;
 }
-export async function paymentIncident(tx: Tx, code: string, order: Pick<PaymentOrder, 'id' | 'userId' | 'provider'>, note: string) {
-  const context = { code, orderId: order.id, userId: order.userId, provider: order.provider, note };
-  logger.fatal(context, 'Платёж требует проверки оператора');
-  captureError(new Error(code), context);
-  const admins = await tx.user.findMany({ where: { accountStatus: 'admin' }, select: { id: true } });
-  await tx.notification.createMany({ data: admins.map(user => ({
-    userId: user.id, kind: 'admin_message', title: 'Критическая ошибка платежа',
-    body: `${code}: ${order.id}. ${note}`.slice(0, 500), href: '/admin1?section=payments', eventKey: `payment:${code}:${order.id}`,
-  })), skipDuplicates: true });
-}
+export { paymentIncident } from './paymentIncident.js';
 
 export async function createPayment(userId: string, input: PaymentInput) {
   const previous = await prisma.paymentOrder.findUnique({ where: { userId_requestId: { userId, requestId: input.requestId } } });
