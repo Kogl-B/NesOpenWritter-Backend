@@ -120,6 +120,10 @@ test("AI layers: draft, atomic apply, idempotency, protected undo/reapply, refer
           at: "",
           quote: "Анна встретила Лару у маяка.",
           characters: ["Анна", "Лара"],
+          participants: [
+            { name: "Анна", quote: "Анна встретила Лару у маяка." },
+            { name: "Лара", quote: "Анна встретила Лару у маяка." },
+          ],
         },
       ],
       materials: [
@@ -150,7 +154,7 @@ test("AI layers: draft, atomic apply, idempotency, protected undo/reapply, refer
           sourceChapterId: chapter.id,
           context: source,
         },
-        result: { extraction, billing: { chargedCents: 0 } },
+        result: { qualityVersion: 2, extraction, billing: { chargedCents: 0 } },
         finishedAt: new Date(),
       },
     });
@@ -344,6 +348,7 @@ test("AI layers: draft, atomic apply, idempotency, protected undo/reapply, refer
           context: source2,
         },
         result: {
+          qualityVersion: 2,
           extraction: {
             characters: [
               {

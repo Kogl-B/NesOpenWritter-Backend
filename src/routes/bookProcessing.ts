@@ -76,6 +76,7 @@ export const bookProcessingRoutes: FastifyPluginAsync = async (app) => {
               kind: "text",
               status: "done",
               AND: [
+                { result: { path: ["qualityVersion"], equals: 2 } },
                 {
                   request: { path: ["purpose"], equals: BOOK_EXTRACT_PURPOSE },
                 },

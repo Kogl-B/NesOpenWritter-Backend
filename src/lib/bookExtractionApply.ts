@@ -1,7 +1,8 @@
 import { extractedTablePosition } from "./bookTablePlacement.js";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
-import { bookExtractionSchema } from "./ai/bookExtract.js";
+import { checkedBookExtraction } from "./ai/bookExtract.js";
+import { resolveBookCharacter } from "./bookCharacterIdentity.js";
 export const obj = (v: unknown): Record<string, any> =>
   v && typeof v === "object" && !Array.isArray(v)
     ? (v as Record<string, any>)
@@ -28,12 +29,6 @@ export function chapterText(
     .filter(Boolean)
     .join("\n\n");
 }
-const identity = (s: string) =>
-  s
-    .normalize("NFKC")
-    .toLocaleLowerCase("ru")
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
 function table(
   title: string,
   columns: string[],
@@ -98,19 +93,25 @@ export async function writeBookExtraction(
     throw Error(
       "Текст главы изменился после запуска. Извлечённое сохранено в отчёте; запустите обработку актуального текста.",
     );
-  const extraction = bookExtractionSchema.parse(result.extraction);
+  if (result.qualityVersion !== 2)
+    throw Error(
+      "BOOK_EXTRACTION_RECHECK_REQUIRED: Обработайте главу заново: старый отчёт не содержит проверки имён, состояния и участия.",
+    );
+  const known = obj(result).identityContext ?? [];
+  const extraction = checkedBookExtraction(
+    JSON.stringify(result.extraction),
+    String(input.context),
+    [
+      ...known,
+      ...obj(result.extraction).characters.filter((c: any) => c.identityKey),
+    ],
+  );
   const [root] = await tx.$queryRaw<
     Array<{ settings: unknown }>
   >`SELECT settings FROM projects WHERE id=${rootId} FOR UPDATE`;
   if (!root) throw Error("Вселенная не найдена");
   const settings = obj(root.settings),
-    people = await tx.character.findMany({ where: { projectId: rootId } }),
-    byName = new Map<string, (typeof people)[number]>();
-  for (const p of people) {
-    byName.set(identity(p.name), p);
-    for (const alias of obj(p.metadata).aliases ?? [])
-      byName.set(identity(alias), p);
-  }
+    people = await tx.character.findMany({ where: { projectId: rootId } });
   const ids = new Map<string, string>(),
     counts = {
       charactersCreated: 0,
@@ -126,76 +127,110 @@ export async function writeBookExtraction(
     quote,
   });
   for (const c of extraction.characters) {
-    const generic =
-      /^(?:рассказчик|доктор|врач|мать|отец|жена|генеральша|прислуга|дети|горничная|извозчик|урядник|тётка|няня|просители)$/iu.test(
-        c.name,
-      );
-    const existing = generic
-      ? people.find(
-          (p) =>
-            [c.name, ...c.aliases].some(
-              (n) =>
-                identity(n) === identity(p.name) ||
-                obj(p.metadata).aliases?.some(
-                  (a: string) => identity(a) === identity(n),
-                ),
-            ) &&
-            obj(p.metadata).bookSources?.some(
-              (s: any) => s.bookId === job.projectId && s.chapterId === unit.id,
-            ),
-        )
-      : [c.name, ...c.aliases]
-          .map((n) => byName.get(identity(n)))
-          .find(Boolean);
-    const meta = { ...obj(existing?.metadata) },
+    const existing = resolveBookCharacter(people, c, job.projectId) as
+      | (typeof people)[number]
+      | undefined;
+    const meta = structuredClone(obj(existing?.metadata)),
       descriptions = { ...obj(meta.descriptions) };
-    for (const key of [
-      "appearance",
-      "habits",
-      "peculiarities",
-      "outlook",
-    ] as const) {
-      if (c[key] && !descriptions[key]) descriptions[key] = c[key]!.text;
-    }
-    meta.descriptions = descriptions;
-    meta.aliases = [
+    meta.aliases = [...new Set([...(meta.aliases ?? []), ...c.aliases])];
+    meta.bookVerifiedAliases = [
+      ...new Set([...(meta.bookVerifiedAliases ?? []), ...c.aliases]),
+    ];
+    meta.bookNicknameAliases = [
       ...new Set([
-        ...(Array.isArray(meta.aliases) ? meta.aliases : []),
-        ...c.aliases,
+        ...(meta.bookNicknameAliases ?? []),
+        ...c.aliasEvidence
+          .filter((e) => e.kind === "nickname")
+          .map((e) => e.alias),
       ]),
     ];
-    meta.bookSources = [
-      ...(Array.isArray(meta.bookSources) ? meta.bookSources : []),
-      source(c.quote),
-    ].slice(-100);
+    meta.bookIdentityKeys = [
+      ...(meta.bookIdentityKeys ?? []).filter(
+        (k: any) => !(k.bookId === job.projectId && k.key === c.identityKey),
+      ),
+      { bookId: job.projectId, key: c.identityKey },
+    ];
+    meta.bookSources = [...(meta.bookSources ?? []), source(c.quote)].slice(
+      -100,
+    );
+    meta.bookFacts = [
+      ...(meta.bookFacts ?? []).filter((f: any) => f.jobId !== jobId),
+      {
+        ...source(c.quote),
+        order: unit.orderIndex,
+        biography: c.biography,
+        appearance: c.appearance,
+        habits: c.habits,
+        peculiarities: c.peculiarities,
+        outlook: c.outlook,
+        state: c.state,
+      },
+    ];
+    const facts = [...meta.bookFacts].sort(
+      (a: any, b: any) =>
+        a.bookId.localeCompare(b.bookId) ||
+        a.order - b.order ||
+        a.jobId.localeCompare(b.jobId),
+    );
+    const managed = { ...obj(meta.bookManagedFields) },
+      data: Record<string, any> = {};
+    const combine = (field: string) =>
+      [...new Set(facts.map((f: any) => f[field]?.text).filter(Boolean))].join(
+        "\n\n",
+      );
+    const biography = combine("biography");
+    if (
+      biography &&
+      (!existing?.biography || existing.biography === managed.biography)
+    ) {
+      data.biography = biography;
+      managed.biography = biography;
+    }
+    for (const field of ["appearance", "habits", "peculiarities", "outlook"]) {
+      const value = combine(field);
+      if (
+        value &&
+        (!descriptions[field] || descriptions[field] === managed[field])
+      ) {
+        descriptions[field] = value;
+        managed[field] = value;
+      }
+    }
+    const states = facts.filter(
+      (f: any) => f.bookId === job.projectId && f.state,
+    );
+    const state = states.at(-1)?.state;
+    if (state && (!existing || existing.status === managed.status)) {
+      data.status = state.value;
+      managed.status = state.value;
+    }
+    if (!existing && !state) managed.status = "alive";
+    meta.descriptions = descriptions;
+    meta.bookManagedFields = managed;
     let saved;
     if (existing) {
       saved = await tx.character.update({
         where: { id: existing.id },
-        data: {
-          metadata: meta as Prisma.InputJsonValue,
-          ...(!existing.biography && c.biography
-            ? { biography: c.biography.text }
-            : {}),
-        },
+        data: { ...data, metadata: meta as Prisma.InputJsonValue },
       });
+      people[people.findIndex((p) => p.id === existing.id)] = saved;
       counts.charactersUpdated++;
     } else {
       saved = await tx.character.create({
         data: {
           projectId: rootId,
           name: c.name,
-          biography: c.biography?.text ?? "",
+          biography: "",
+          ...data,
           metadata: meta as Prisma.InputJsonValue,
           aiCreated: true,
         },
       });
-      counts.charactersCreated++;
       people.push(saved);
+      counts.charactersCreated++;
     }
     for (const n of [c.name, ...c.aliases]) {
       ids.set(n, saved.id);
-      byName.set(identity(n), saved);
     }
   }
   for (const e of extraction.events) {

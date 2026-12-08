@@ -427,7 +427,7 @@ export async function mutateAiLayer(
           } catch (error) {
             if (
               error instanceof Error &&
-              /Текст главы изменился|Исходная глава удалена|40 таблиц|500 строк/.test(
+              /Текст главы изменился|Исходная глава удалена|40 таблиц|500 строк|BOOK_EXTRACTION_RECHECK_REQUIRED/.test(
                 error.message,
               )
             )
@@ -477,6 +477,22 @@ export async function mutateAiLayer(
       return layer;
     });
   } catch (error) {
+    if (
+      error instanceof Error &&
+      /^(?:BOOK_IDENTITY_|BOOK_ALIAS_|BOOK_PARTICIPANT_|BOOK_STATE_)/.test(
+        error.message,
+      )
+    ) {
+      const { reportBookProcessingFailure } =
+        await import("./bookProcessingFailure.js");
+      await reportBookProcessingFailure(
+        userId,
+        projectId,
+        jobId,
+        error.message.split(":")[0]!,
+        error,
+      );
+    }
     if (error instanceof Error && error.message === "AI_LAYER_JOURNAL_INVALID")
       await reportInvariantFailure(
         userId,

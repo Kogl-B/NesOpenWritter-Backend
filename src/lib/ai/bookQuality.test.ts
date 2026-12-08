@@ -1,0 +1,207 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { checkedBookExtraction } from "./bookExtract.js";
+import { checkedSpellingReview } from "./spellingReview.js";
+const empty = { characters: [], events: [], materials: [], tables: [] };
+test("regression: a correction must change its source quote", () => {
+  const quote = "И, повторив слово «Тётка», он вышел.";
+  assert.throws(
+    () =>
+      checkedSpellingReview(
+        JSON.stringify({
+          issues: [
+            { quote, fix: quote, note: "Нет запятых", kind: "punctuation" },
+          ],
+        }),
+        quote,
+      ),
+    /SPELLING_REVIEW_NO_CHANGE/,
+  );
+});
+test("regression: aliases require their own attribution evidence", () => {
+  const source = "Незнакомец сел. Старик кот зевнул.";
+  assert.throws(
+    () =>
+      checkedBookExtraction(
+        JSON.stringify({
+          ...empty,
+          characters: [
+            {
+              name: "Незнакомец",
+              aliases: ["старик"],
+              quote: "Незнакомец сел.",
+            },
+          ],
+        }),
+        source,
+      ),
+    /BOOK_ALIAS_EVIDENCE_REQUIRED/,
+  );
+});
+test("regression: duration cannot become an event date", () => {
+  const source = "Целый час гусь ходил по кругу.";
+  const result = checkedBookExtraction(
+    JSON.stringify({
+      ...empty,
+      events: [
+        {
+          name: "Ученье",
+          description: source,
+          at: "Целый час",
+          quote: source,
+          characters: [],
+        },
+      ],
+    }),
+    source,
+  );
+  assert.equal(result.events[0]!.at, "");
+});
+test("regression: event membership needs participant evidence, not a mention list", () => {
+  const source = "Тётка проверила, не съел ли хозяин лапку.";
+  assert.throws(
+    () =>
+      checkedBookExtraction(
+        JSON.stringify({
+          ...empty,
+          characters: [{ name: "Хозяин", aliases: [], quote: source }],
+          events: [
+            {
+              name: "Проверка",
+              description: source,
+              at: "",
+              quote: source,
+              characters: ["Хозяин"],
+            },
+          ],
+        }),
+        source,
+      ),
+    /BOOK_PARTICIPANT_EVIDENCE_REQUIRED/,
+  );
+});
+test("state and nickname evidence survive validation, negated death fails", () => {
+  const source = "Каштанка стала Тёткой. Иван Иваныч умер.";
+  const result = checkedBookExtraction(
+    JSON.stringify({
+      ...empty,
+      characters: [
+        {
+          name: "Иван Иваныч",
+          aliases: [],
+          quote: "Иван Иваныч умер.",
+          state: { value: "dead", quote: "Иван Иваныч умер." },
+        },
+      ],
+    }),
+    source,
+  );
+  assert.equal(result.characters[0]!.state?.value, "dead");
+  assert.throws(
+    () =>
+      checkedBookExtraction(
+        JSON.stringify({
+          ...empty,
+          characters: [
+            {
+              name: "Иван",
+              aliases: [],
+              quote: "Иван не умер.",
+              state: { value: "dead", quote: "Иван не умер." },
+            },
+          ],
+        }),
+        "Иван не умер.",
+      ),
+    /BOOK_STATE_EVIDENCE_INVALID/,
+  );
+});
+
+test("identity resolver distinguishes roles and resolves explicit nickname across chapters", async () => {
+  const { resolveBookCharacter } = await import("../bookCharacterIdentity.js");
+  const parse = (c: any) =>
+    checkedBookExtraction(
+      JSON.stringify({ ...empty, characters: [c] }),
+      c.quote,
+    ).characters[0]!;
+  const people = [
+    { id: "luka", name: "Лука Александрыч", metadata: { aliases: ["хозяин"] } },
+    {
+      id: "dog",
+      name: "Каштанка",
+      metadata: {
+        bookVerifiedAliases: ["Тётка"],
+        bookNicknameAliases: ["Тётка"],
+        bookIdentityKeys: [{ bookId: "book", key: "dog-key" }],
+      },
+    },
+  ];
+  assert.equal(
+    resolveBookCharacter(
+      people,
+      parse({ name: "Незнакомец", quote: "Незнакомец пришёл." }),
+      "book",
+    ),
+    undefined,
+  );
+  const dog = parse({
+    name: "Тётка",
+    quote: "Собаку назвали Тётка. Тётка уснула.",
+    aliases: [],
+    aliasEvidence: [
+      { alias: "Тётка", kind: "nickname", quote: "Собаку назвали Тётка. Тётка уснула." },
+    ],
+  });
+  assert.equal(resolveBookCharacter(people, dog, "book")?.id, "dog");
+  const other = [
+    { id: "a", name: "Анна", metadata: {} },
+    { id: "b", name: "Анна", metadata: {} },
+  ];
+  assert.throws(
+    () =>
+      resolveBookCharacter(
+        other,
+        parse({ name: "Анна", quote: "Анна пришла." }),
+        "book",
+      ),
+    /BOOK_IDENTITY_AMBIGUOUS/,
+  );
+});
+
+test("roles cannot poison verified aliases and a real nickname is preserved", () => {
+  const source = "Иван, хозяин дома, вошёл. Собаку назвали Тётка.";
+  const result = checkedBookExtraction(
+    JSON.stringify({
+      ...empty,
+      characters: [
+        {
+          name: "Иван",
+          quote: "Иван, хозяин дома, вошёл.",
+          aliases: ["хозяин"],
+          aliasEvidence: [
+            {
+              alias: "хозяин",
+              kind: "role",
+              quote: "Иван, хозяин дома, вошёл.",
+            },
+          ],
+        },
+        {
+          name: "Собака",
+          quote: "Собаку назвали Тётка.",
+          aliases: ["Тётка"],
+          aliasEvidence: [
+            {
+              alias: "Тётка",
+              kind: "nickname",
+              quote: "Собаку назвали Тётка.",
+            },
+          ],
+        },
+      ],
+    }),
+    source,
+  );
+  assert.deepEqual(result.characters[0]!.aliases, []);
+  assert.deepEqual(result.characters[1]!.aliases, ["Тётка"]);
+});

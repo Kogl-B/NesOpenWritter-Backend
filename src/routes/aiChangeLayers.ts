@@ -84,6 +84,7 @@ export const aiChangeLayerRoutes: FastifyPluginAsync = async (app) => {
             createdAt: j.createdAt,
             layer,
             extraction: r.extraction,
+            qualityVersion: r.qualityVersion ?? 1,
             applyError: r.applyError ?? null,
           };
         }),

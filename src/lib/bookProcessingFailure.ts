@@ -10,7 +10,13 @@ export async function reportBookProcessingFailure(
 ) {
   const message = JSON.stringify({
     severity: "critical",
-    taskId: "tm-mrc77",
+    taskId: code.startsWith("SPELLING_")
+      ? "tm-bb6sl"
+      : code.startsWith("BOOK_IDENTITY_")
+        ? "tm-exjxl"
+        : code.startsWith("BOOK_STATE_")
+          ? "tm-9cjs5"
+          : "tm-jvxgd",
     code,
     jobId,
     projectId,
