@@ -320,7 +320,7 @@ test("current pipeline requires indexed evidence and accepts inflected nicknames
       checkedBookExtraction(
         JSON.stringify({
           ...empty,
-          characters: [{ name: "Иван", quote: "Иван пришёл." }],
+          characters: [{ name: "Иван" }],
         }),
         "Иван пришёл.",
         [],
@@ -558,4 +558,50 @@ test("physical identity labels match whole animal words rather than word fragmen
     "свинья",
   ]);
   assert.deepEqual(animalIdentityLabels("Белый кот."), ["кот"]);
+});
+
+test("valid original quotes are indexed losslessly, known nicknames need no invented new evidence", () => {
+  const raw = {
+    ...empty,
+    characters: [
+      {
+        name: "Каштанка",
+        identityKey: "p1",
+        sourceId: "s1",
+        aliases: ["Тётка"],
+        aliasEvidence: [{ alias: "Тётка", kind: "nickname" }],
+        habits: { text: "Спит.", quote: "Тётка уснула." },
+      },
+    ],
+  };
+  const r = checkedBookExtraction(
+    JSON.stringify(raw),
+    "Тётка уснула.",
+    [{ name: "Каштанка", identityKey: "dog", aliases: ["Тётка"] }],
+    true,
+  );
+  assert.equal(r.characters[0]!.habits!.sourceId, "s1");
+  assert.deepEqual(r.characters[0]!.aliases, ["Тётка"]);
+});
+
+test("repair feedback enumerates all missing evidence fields in one attempt", () => {
+  const raw = {
+    ...empty,
+    characters: [
+      {
+        name: "Иван",
+        sourceId: "s1",
+        appearance: { text: "Красный плащ" },
+        habits: { text: "Чай" },
+        outlook: { text: "Верит" },
+      },
+    ],
+  };
+  assert.throws(
+    () => checkedBookExtraction(JSON.stringify(raw), "Иван пришёл.", [], true),
+    (error: any) =>
+      ["appearance", "habits", "outlook"].every((k) =>
+        error.message.includes(k),
+      ),
+  );
 });

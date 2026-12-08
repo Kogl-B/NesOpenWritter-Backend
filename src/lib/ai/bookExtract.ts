@@ -132,10 +132,66 @@ export function checkedBookExtraction(
 ): BookExtraction {
   const result = bookExtractionSchema.parse(structuredJson(text));
   const catalog = sourceCatalog(source);
-  const verify = (value: { quote: string; sourceId?: string }) => {
+  if (requireSourceIds) {
+    const missing: string[] = [],
+      invalid: string[] = [];
+    const knownAliases = new Set(
+      knownIdentities.flatMap((p) => p.aliases ?? []),
+    );
+    const walk = (value: any, path: string) => {
+      if (Array.isArray(value)) {
+        value.forEach((v, i) => walk(v, path + "[" + i + "]"));
+        return;
+      }
+      if (!value || typeof value !== "object") return;
+      if ("quote" in value) {
+        const redundantAlias =
+          path.includes(".aliasEvidence[") && knownAliases.has(value.alias);
+        if (!redundantAlias) {
+          if (value.sourceId && !catalog.some((s) => s.id === value.sourceId))
+            invalid.push(path + "=" + value.sourceId);
+          else if (!value.sourceId) {
+            let anchored = false;
+            if (value.quote)
+              try {
+                const exact = evidenceQuote(value.quote, source);
+                anchored = catalog.some((s) =>
+                  normalize(s.text).includes(normalize(exact)),
+                );
+              } catch {}
+            if (!anchored) missing.push(path);
+          }
+        }
+      }
+      for (const [k, v] of Object.entries(value))
+        if (v && typeof v === "object") walk(v, path + "." + k);
+    };
+    walk(result, "result");
+    if (missing.length || invalid.length)
+      throw Error(
+        (missing.length
+          ? "BOOK_SOURCE_REFERENCE_REQUIRED: "
+          : "BOOK_SOURCE_REFERENCE_INVALID: ") +
+          [...missing, ...invalid].slice(0, 30).join("; ") +
+          ". Исправь ВСЕ перечисленные опоры или убери неподтверждённые поля.",
+      );
+  }
+  const verify = (
+    value: { quote: string; sourceId?: string },
+    path = "record",
+  ) => {
+    if (requireSourceIds && !value.sourceId && value.quote) {
+      const quote = evidenceQuote(value.quote, source);
+      const anchored = catalog.find((s) =>
+        normalize(s.text).includes(normalize(quote)),
+      );
+      if (anchored) value.sourceId = anchored.id;
+    }
     if (requireSourceIds && !value.sourceId)
       throw Error(
-        "BOOK_SOURCE_REFERENCE_REQUIRED: в каждой опоре нужен sourceId текущей главы",
+        "BOOK_SOURCE_REFERENCE_REQUIRED: " +
+          path +
+          " — укажи sourceId текущей главы либо убери неподтверждённое поле",
       );
     if (value.sourceId) {
       const found = catalog.find((s) => s.id === value.sourceId);
@@ -187,7 +243,7 @@ export function checkedBookExtraction(
       throw Error(
         "BOOK_IDENTITY_REFERENCE_INVALID: " + c.name + " key=" + c.identityKey,
       );
-    c.quote = verify(c);
+    c.quote = verify(c, "characters[" + c.name + "]");
     if (
       isRole(c.name) &&
       !knownIdentities.some(
@@ -230,8 +286,15 @@ export function checkedBookExtraction(
           c.name +
           " — это имя и его проверенные другие имена в текущей главе не названы",
       );
+    const verifiedAliases = known?.aliases ?? [];
+    c.aliasEvidence = c.aliasEvidence.filter(
+      (e) => !verifiedAliases.includes(e.alias),
+    );
     for (const evidence of c.aliasEvidence) {
-      evidence.quote = verify(evidence);
+      evidence.quote = verify(
+        evidence,
+        "characters[" + c.name + "].alias[" + evidence.alias + "]",
+      );
       if (isRole(evidence.alias) && evidence.kind === "name")
         throw Error("BOOK_ALIAS_ROLE_IDENTITY: " + evidence.alias);
       if (
@@ -249,15 +312,21 @@ export function checkedBookExtraction(
         throw Error("BOOK_ALIAS_EVIDENCE_INVALID: " + evidence.alias);
     }
     if (
-      c.aliases.some((alias) => !c.aliasEvidence.some((e) => e.alias === alias))
+      c.aliases.some(
+        (alias) =>
+          !verifiedAliases.includes(alias) &&
+          !c.aliasEvidence.some((e) => e.alias === alias),
+      )
     )
       throw Error("BOOK_ALIAS_EVIDENCE_REQUIRED: " + c.name);
     // Roles remain descriptive facts; they must never act as cross-chapter identifiers.
-    c.aliases = c.aliases.filter((alias) =>
-      c.aliasEvidence.some((e) => e.alias === alias && e.kind !== "role"),
+    c.aliases = c.aliases.filter(
+      (alias) =>
+        verifiedAliases.includes(alias) ||
+        c.aliasEvidence.some((e) => e.alias === alias && e.kind !== "role"),
     );
     if (c.state) {
-      c.state.quote = verify(c.state);
+      c.state.quote = verify(c.state, "characters[" + c.name + "].state");
       if (
         c.state.value === "dead" &&
         (!/(?:умер|умерла|умерло|погиб|скончал|покойн|м[её]ртв|смерть|тебя уже нет|вс[её] кончено)/iu.test(
@@ -276,14 +345,18 @@ export function checkedBookExtraction(
       "peculiarities",
       "outlook",
     ] as const) {
-      if (c[field]) c[field]!.quote = verify(c[field]!);
+      if (c[field])
+        c[field]!.quote = verify(
+          c[field]!,
+          "characters[" + c.name + "]." + field,
+        );
     }
   }
   const keys = result.characters.map((c) => c.identityKey).filter(Boolean);
   if (new Set(keys).size !== keys.length)
     throw Error("BOOK_IDENTITY_DUPLICATE: одно лицо включено несколько раз");
   for (const e of result.events) {
-    e.quote = verify(e);
+    e.quote = verify(e, "events[" + e.name + "]");
     if (e.at && !normalize(e.quote).includes(normalize(e.at))) e.at = "";
     if (
       /^(?:цел(?:ый|ых|ую)|около|примерно|в течение|на протяжении|несколько|\d+|один|два|три|четыре|пять)?\s*(?:час(?:а|ов)?|минут(?:а|ы)?|секунд(?:а|ы)?|дн(?:я|ей)|недел(?:я|и|ь))$/iu.test(
@@ -295,7 +368,10 @@ export function checkedBookExtraction(
     if (e.characters.length && !e.participants)
       throw Error("BOOK_PARTICIPANT_EVIDENCE_REQUIRED: " + e.name);
     for (const p of e.participants ?? []) {
-      p.quote = verify(p);
+      p.quote = verify(
+        p,
+        "events[" + e.name + "].participants[" + p.name + "]",
+      );
       if (!names.has(p.name)) {
         const candidates = result.characters.filter((c) =>
           [
@@ -314,7 +390,7 @@ export function checkedBookExtraction(
     }
     const mentions = [...e.mentions];
     for (const m of mentions) {
-      m.quote = verify(m);
+      m.quote = verify(m, "mentions[" + m.name + "]");
       if (!names.has(m.name))
         throw Error("BOOK_PARTICIPANT_UNKNOWN: " + m.name);
     }
@@ -345,10 +421,11 @@ export function checkedBookExtraction(
     ];
     e.characters = [...new Set(e.participants.map((p) => p.name))];
   }
-  for (const m of result.materials) m.quote = verify(m);
+  for (const m of result.materials)
+    m.quote = verify(m, "materials[" + m.title + "]");
   for (const t of result.tables)
     for (const row of t.rows) {
-      row.quote = verify(row);
+      row.quote = verify(row, "tables[" + t.title + "].row");
       if (row.cells.length !== t.columns.length)
         throw Error("Количество ячеек не совпадает с колонками");
     }
