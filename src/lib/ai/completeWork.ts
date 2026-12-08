@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { manuscriptText } from "../bookExtractionApply.js";
 import { reportBookProcessingFailure } from "../bookProcessingFailure.js";
 import {
   BOOK_EXTRACT_PURPOSE,
@@ -462,17 +461,7 @@ export async function performComplete(
     name: string;
     aliases: string[];
   }> = [];
-  let bookContext = "";
   if (bookExtract) {
-    const otherChapters = await prisma.chapter.findMany({
-      where: { projectId: input.projectId, id: { not: input.sourceChapterId } },
-      orderBy: { orderIndex: "asc" },
-      select: { title: true, content: true },
-    });
-    bookContext = otherChapters
-      .map((c) => c.title + "\n" + manuscriptText(c.content))
-      .join("\n\n")
-      .slice(0, 120000);
     const prior = await prisma.aiJob.findMany({
       where: {
         projectId: input.projectId,
@@ -550,8 +539,9 @@ export async function performComplete(
       baseUrl: provider.baseUrl,
       apiKey,
       model: provider.model,
+      json: bookExtract || input.purpose === "proofread",
       messages: bookExtract
-        ? bookExtractionMessages(manuscript, knownIdentities, bookContext)
+        ? bookExtractionMessages(manuscript, knownIdentities)
         : characterDraft
           ? characterDraftMessages(input.instruction, draftContext)
           : sources
@@ -604,7 +594,7 @@ export async function performComplete(
   if (bookExtract) {
     let validation = "";
     try {
-      checkedBookExtraction(result.text, manuscript, knownIdentities);
+      checkedBookExtraction(result.text, manuscript, knownIdentities, true);
     } catch (error) {
       validation = String(error);
     }
@@ -613,8 +603,9 @@ export async function performComplete(
         baseUrl: provider.baseUrl,
         apiKey,
         model: provider.model,
+        json: true,
         messages: [
-          ...bookExtractionMessages(manuscript, knownIdentities, bookContext),
+          ...bookExtractionMessages(manuscript, knownIdentities),
           { role: "assistant", content: result.text },
           {
             role: "user",
@@ -639,7 +630,7 @@ export async function performComplete(
         correction.usage[key] += result.usage[key];
       result = correction;
       try {
-        checkedBookExtraction(result.text, manuscript, knownIdentities);
+        checkedBookExtraction(result.text, manuscript, knownIdentities, true);
         break;
       } catch (error) {
         validation = String(error);
@@ -654,6 +645,7 @@ export async function performComplete(
         baseUrl: provider.baseUrl,
         apiKey,
         model: provider.model,
+        json: true,
         messages: [
           ...messages(input),
           { role: "assistant", content: result.text },
@@ -724,6 +716,7 @@ export async function performComplete(
         result.text,
         manuscript,
         knownIdentities,
+        true,
       );
     } catch (error) {
       await reportBookProcessingFailure(

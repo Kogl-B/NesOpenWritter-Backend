@@ -93,7 +93,7 @@ export async function writeBookExtraction(
     throw Error(
       "Текст главы изменился после запуска. Извлечённое сохранено в отчёте; запустите обработку актуального текста.",
     );
-  if (result.qualityVersion !== 3)
+  if (result.qualityVersion !== 4)
     throw Error(
       "BOOK_EXTRACTION_RECHECK_REQUIRED: Обработайте главу заново: старый отчёт не содержит проверки имён, состояния и участия.",
     );
@@ -105,6 +105,7 @@ export async function writeBookExtraction(
       ...known,
       ...obj(result.extraction).characters.filter((c: any) => c.identityKey),
     ],
+    true,
   );
   const [root] = await tx.$queryRaw<
     Array<{ settings: unknown }>

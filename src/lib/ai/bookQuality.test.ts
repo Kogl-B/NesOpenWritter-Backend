@@ -295,3 +295,37 @@ test("regression: a known carpenter cannot become the unnamed sleeping customer"
     /BOOK_IDENTITY_UNGROUNDED/,
   );
 });
+
+test("current pipeline requires indexed evidence and accepts inflected nicknames", () => {
+  const raw = {
+    ...empty,
+    characters: [
+      {
+        name: "Каштанка",
+        sourceId: "s1",
+        aliases: ["Тётка"],
+        aliasEvidence: [{ alias: "Тётка", kind: "nickname", sourceId: "s1" }],
+      },
+    ],
+  };
+  const result = checkedBookExtraction(
+    JSON.stringify(raw),
+    "Каштанку звали Тёткой.",
+    [],
+    true,
+  );
+  assert.deepEqual(result.characters[0]!.aliases, ["Тётка"]);
+  assert.throws(
+    () =>
+      checkedBookExtraction(
+        JSON.stringify({
+          ...empty,
+          characters: [{ name: "Иван", quote: "Иван пришёл." }],
+        }),
+        "Иван пришёл.",
+        [],
+        true,
+      ),
+    /BOOK_SOURCE_REFERENCE_REQUIRED/,
+  );
+});

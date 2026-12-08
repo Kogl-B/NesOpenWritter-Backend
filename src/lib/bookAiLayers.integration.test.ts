@@ -91,6 +91,17 @@ test("AI layers: draft, atomic apply, idempotency, protected undo/reapply, refer
         },
       },
     });
+    const evidence = (v: any): any =>
+      Array.isArray(v)
+        ? v.map(evidence)
+        : v && typeof v === "object"
+          ? {
+              ...Object.fromEntries(
+                Object.entries(v).map(([k, x]) => [k, evidence(x)]),
+              ),
+              ...("quote" in v ? { sourceId: "s1" } : {}),
+            }
+          : v;
     const extraction = {
       characters: [
         {
@@ -154,7 +165,11 @@ test("AI layers: draft, atomic apply, idempotency, protected undo/reapply, refer
           sourceChapterId: chapter.id,
           context: source,
         },
-        result: { qualityVersion: 3, extraction, billing: { chargedCents: 0 } },
+        result: {
+          qualityVersion: 4,
+          extraction: evidence(extraction),
+          billing: { chargedCents: 0 },
+        },
         finishedAt: new Date(),
       },
     });
@@ -348,14 +363,15 @@ test("AI layers: draft, atomic apply, idempotency, protected undo/reapply, refer
           context: source2,
         },
         result: {
-          qualityVersion: 3,
+          qualityVersion: 4,
           extraction: {
             characters: [
               {
                 name: "Лара",
                 aliases: [],
                 quote: source2,
-                habits: { text: "Кофе.", quote: source2 },
+                sourceId: "s1",
+                habits: { text: "Кофе.", quote: source2, sourceId: "s1" },
               },
             ],
             events: [],

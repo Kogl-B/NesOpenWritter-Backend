@@ -90,6 +90,7 @@ export async function completeDeepSeek(input: {
   maxTokens: number;
   temperature: number;
   timeoutMs?: number;
+  json?: boolean;
 }): Promise<{ text: string; usage: TokenUsage }> {
   const origin = new URL(input.baseUrl);
   if (origin.protocol !== 'https:') throw new Error('Адрес API должен начинаться с https://');
@@ -100,6 +101,7 @@ export async function completeDeepSeek(input: {
     max_tokens: input.maxTokens,
     temperature: input.temperature,
     stream: false,
+    ...(input.json ? {response_format:{type:"json_object"}} : {}),
   };
   const signal = AbortSignal.timeout(input.timeoutMs ?? 45_000);
   let response = await postChat(url, input.apiKey, { ...base, thinking: { type: 'disabled' } }, signal);

@@ -40,6 +40,17 @@ function memory() {
       },
     },
   };
+  const evidence = (v: any): any =>
+    Array.isArray(v)
+      ? v.map(evidence)
+      : v && typeof v === "object"
+        ? {
+            ...Object.fromEntries(
+              Object.entries(v).map(([k, x]) => [k, evidence(x)]),
+            ),
+            ...("quote" in v ? { sourceId: "s1" } : {}),
+          }
+        : v;
   return {
     state,
     async apply(order: number, source: string, characters: any[]) {
@@ -60,7 +71,10 @@ function memory() {
           id: "job" + order,
           projectId: "book",
           request: { sourceChapterId: current.id, context: source },
-          result: { qualityVersion: 3, extraction: { ...empty, characters } },
+          result: {
+            qualityVersion: 4,
+            extraction: { ...empty, characters: evidence(characters) },
+          },
         },
         "root",
       );
