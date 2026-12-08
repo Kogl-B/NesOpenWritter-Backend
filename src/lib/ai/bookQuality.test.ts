@@ -384,6 +384,7 @@ test("a deceased replacement is a mention, not a participant, even if the model 
     true,
   );
   assert.equal(again.events[0]!.mentions.length, 1);
+  assert.deepEqual(again,r);
 });
 test("mentioned figures do not become actors; actual actors retain their evidence", () => {
   const raw = {
@@ -413,4 +414,42 @@ test("mentioned figures do not become actors; actual actors retain their evidenc
   );
   assert.deepEqual(r.events[0]!.characters, ["Анна"]);
   assert.equal(r.events[0]!.mentions[0]!.name, "Иван");
+});
+
+test("short identity references and uniquely grounded names resolve on the server", () => {
+  const known = [
+    { identityKey: "opaque-ivan", name: "Иван Иваныч", aliases: [] },
+    { identityKey: "opaque-fedor", name: "Фёдор Тимофеич", aliases: [] },
+  ];
+  const source = "Фёдор Тимофеич вошёл.";
+  for (const identityKey of ["p2", "opaque-ivan", "typo-in-opaque-key", ""]) {
+    const r = checkedBookExtraction(
+      JSON.stringify({
+        ...empty,
+        characters: [{ name: "Фёдор Тимофеич", identityKey, sourceId: "s1" }],
+      }),
+      source,
+      known,
+      true,
+    );
+    assert.equal(r.characters[0]!.identityKey, "opaque-fedor");
+  }
+  assert.throws(
+    () =>
+      checkedBookExtraction(
+        JSON.stringify({
+          ...empty,
+          characters: [{ name: "Хозяин", identityKey: "typo", sourceId: "s1" }],
+        }),
+        "Хозяин вошёл.",
+        known,
+        true,
+      ),
+    /BOOK_IDENTITY_REFERENCE_INVALID/,
+  );
+});
+
+test('canonicalizing a verified nickname preserves event links to that person',()=>{
+ const raw={characters:[{name:'Тётка',identityKey:'p1',sourceId:'s1'}],events:[{name:'Сон',description:'Тётка уснула.',sourceId:'s1',participants:[{name:'Тётка',sourceId:'s1'}]}],materials:[],tables:[]};
+ const result=checkedBookExtraction(JSON.stringify(raw),'Тётка уснула.',[{name:'Каштанка',aliases:['Тётка'],identityKey:'dog'}],true);assert.equal(result.characters[0]!.name,'Каштанка');assert.deepEqual(result.events[0]!.characters,['Каштанка']);
 });
