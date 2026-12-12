@@ -147,6 +147,7 @@ with (state / 'deploy.lock').open('a') as lock:
         (release / 'backend').mkdir(parents=True)
         shutil.copytree(backend / 'dist', release / 'backend/dist')
         shutil.copytree(backend / 'scripts', release / 'backend/scripts')
+        command([node, backend / 'scripts/local-runtime/runtimeAssets.mjs', 'stage', backend, release / 'backend'])
         shutil.copy2(backend / 'package.json', release / 'backend/package.json')
         (release / 'backend/node_modules').symlink_to(backend / 'node_modules', target_is_directory=True)
         shutil.copytree(frontend / 'scripts/local-runtime', release / 'frontend/scripts/local-runtime')
@@ -179,6 +180,7 @@ with (state / 'deploy.lock').open('a') as lock:
             raise RuntimeError('LOCAL_FRONTEND_CHANGED_SINCE_PREPARE')
         if command(['systemctl', '--user', 'show', frontend_unit, '-p', 'ExecStart', '--value']) != manifest['previousExecStart']:
             raise RuntimeError('LOCAL_FRONTEND_UNIT_CHANGED_SINCE_PREPARE')
+        command([node, backend / 'scripts/local-runtime/runtimeAssets.mjs', 'check', release / 'backend'])
         ready('http://127.0.0.1:8188/api/local-runtime', (manifest.get('previousInstalled') or manifest)['source'])
         with (state / 'job-readiness.log').open('w') as stream:
             subprocess.run([node, '--env-file=' + str(state / 'runtime.env'),

@@ -1,10 +1,11 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, readlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { auditLocalRuntime } from '../../dist/lib/localRuntimeTopology.js';
 import { readUnitMemory } from './procStats.mjs';
+import { auditRuntimeAssets } from './runtimeAssets.mjs';
 
 const args = process.argv.slice(2);
 const argument = (name, fallback) => args.includes(name) ? args[args.indexOf(name) + 1] : fallback;
@@ -35,6 +36,7 @@ try {
   }
   faults.push(...auditLocalRuntime(instances, expectedUnit, undefined, previous.autoRestarts ?? 0));
   if (!fixture && faults.length === 0) {
+    faults.push(...auditRuntimeAssets(readlinkSync('/proc/' + instances[0].pid + '/cwd')));
     const receipt = JSON.parse(readFileSync(join(homedir(), '.local/state/openwritter/unified/proxy.json'), 'utf8'));
     const frontendPid = Number(properties('openwritter-dev-blog-frontend.service').MainPID);
     if (receipt.pid !== frontendPid || receipt.target !== 'http://127.0.0.1:8188'
