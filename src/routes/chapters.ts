@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { alertInvariantOperators } from '../lib/invariantFailure.js';
 import {chapterTitle} from '../lib/chapterTools.js';
 import { settingsRecord, universeProjectId } from '../lib/universe.js';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -220,9 +222,11 @@ export const chapterRoutes: FastifyPluginAsync = async (app) => {
       if (!(await assertProjectOwnership(req.params.projectId, req.user!.id))) {
         return reply.status(404).send({ error: 'Project not found' });
       }
-      const chapter = await prisma.chapter.findFirst({
-        where: { id: req.params.chapterId, projectId: req.params.projectId },
-      });
+      // Same statement for both text and token. Metadata-only edits do not invalidate text.
+      const [chapter] = await prisma.$queryRaw(Prisma.sql`
+        SELECT c.*, md5(c.content::text) AS "contentVersion" FROM chapters c
+        WHERE c.id = ${req.params.chapterId} AND c."projectId" = ${req.params.projectId}
+      `) as Array<Record<string, unknown>>;
       if (!chapter) return reply.status(404).send({ error: 'Chapter not found' });
       return { chapter };
     },
@@ -430,6 +434,13 @@ export const chapterRoutes: FastifyPluginAsync = async (app) => {
       // после updateMany добавлял ~4ms на каждый автосейв.
       const json = JSON.stringify(input.content);
       const chars = countPlainText(input.content).chars;
+      // Compare inside UPDATE, including after a concurrent writer releases the lock.
+      // Freshly created chapters may only have their original timestamp.
+      const match = input.expectedContentVersion
+        ? Prisma.sql`md5(content::text) = ${input.expectedContentVersion}`
+        : input.expectedUpdatedAt
+          ? Prisma.sql`"updatedAt" = ${new Date(input.expectedUpdatedAt)}`
+          : Prisma.sql`TRUE`; // Older clients without a version.
       const updated = await prisma.$queryRaw<
         Array<{ id: string; wordCount: number; updatedAt: Date; stage: string; timelineEnabled: boolean | null }>
       >(Prisma.sql`
@@ -439,9 +450,35 @@ export const chapterRoutes: FastifyPluginAsync = async (app) => {
             "updatedAt" = now()
             ${input.wordCount !== undefined ? Prisma.sql`, "wordCount" = ${input.wordCount}` : Prisma.empty}
         WHERE id = ${req.params.chapterId} AND "projectId" = ${req.params.projectId}
-        RETURNING id, "wordCount", "updatedAt", stage,
+          AND (${match} OR content = ${json}::jsonb)
+        RETURNING id, "wordCount", "updatedAt", md5(content::text) AS "contentVersion", stage,
           (SELECT settings #> '{timelineAnalysis,enabled}' = 'true'::jsonb FROM projects WHERE id = ${req.params.projectId}) AS "timelineEnabled"
       `);
+      if (!updated[0] && (input.expectedContentVersion || input.expectedUpdatedAt)) {
+        const { chapterId, projectId } = req.params;
+        const authorId = req.user!.id;
+        const source = await prisma.chapter.findFirst({ where: { id: chapterId, projectId }, select: { id: true } });
+        if (!source) return reply.status(404).send({ error: 'Chapter not found' });
+        // Retrying the identical request (e.g. at page unload) reuses the same copy.
+        const id = 'conflict-' + createHash('sha256').update(JSON.stringify([chapterId, authorId,
+          input.expectedContentVersion ?? input.expectedUpdatedAt, input.content])).digest('hex');
+        try {
+          await prisma.chapterRevision.upsert({
+            where: { id }, update: {},
+            create: { id, chapterId, authorId, label: 'Конфликт версий · копия из другой вкладки',
+              content: toJson(input.content), wordCount: input.wordCount ?? 0 },
+          });
+        } catch (error) {
+          const code = 'CHAPTER_CONFLICT_COPY_FAILED';
+          const sourceId = [projectId, chapterId, req.id].join('/');
+          req.log.fatal({ code, severity: 'critical', taskId: 'tm-3e9wh', sourceId, err: error }, 'Не удалось сохранить копию при конфликте версий');
+          await alertInvariantOperators(code, sourceId).catch(err => req.log.error({ err, code }, 'Не удалось отправить уведомление'));
+          return reply.status(500).send({ code, error: 'Скопируйте текст перед закрытием. Копию сохранить не удалось.' });
+        }
+        req.log.info({ code: 'CHAPTER_CONTENT_CONFLICT', projectId, chapterId, revisionId: id }, 'Устаревшая версия сохранена отдельно');
+        return reply.status(409).send({ code: 'CHAPTER_CONTENT_CONFLICT',
+          error: 'Текст уже изменён. Ваша версия сохранена отдельно в истории.', details: { revisionId: id } });
+      }
       if (!updated[0]) {
         return reply.status(404).send({ error: 'Chapter not found' });
       }
@@ -596,6 +633,20 @@ export const chapterRoutes: FastifyPluginAsync = async (app) => {
     },
   );
 
+  // Recovery of one's own conflicting drafts must also work without paid history.
+  app.get<{ Params: ChapterParam }>(
+    '/api/projects/:projectId/chapters/:chapterId/conflict-copies',
+    async (req, reply) => {
+      const { projectId, chapterId } = req.params;
+      if (!(await assertProjectOwnership(projectId, req.user!.id))) return reply.status(404).send({ error: 'Project not found' });
+      const copies = await prisma.chapterRevision.findMany({
+        where: { chapterId, chapter: { projectId }, authorId: req.user!.id, id: { startsWith: 'conflict-' } },
+        orderBy: { createdAt: 'desc' }, take: 100, select: { id: true, createdAt: true, wordCount: true },
+      });
+      return { copies };
+    },
+  );
+
   // Snapshot current content as a new revision
   app.post<{ Params: ChapterParam }>(
     '/api/projects/:projectId/chapters/:chapterId/revisions',
@@ -632,11 +683,13 @@ export const chapterRoutes: FastifyPluginAsync = async (app) => {
       if (!(await assertProjectOwnership(req.params.projectId, req.user!.id))) {
         return reply.status(404).send({ error: 'Project not found' });
       }
-      if (!(await ownerHasRevisionHistory(req.params.projectId))) {
+      const ownConflict = req.params.revisionId.startsWith('conflict-');
+      if (!ownConflict && !(await ownerHasRevisionHistory(req.params.projectId))) {
         return reply.status(402).send({ error: 'История версий доступна на платном тарифе владельца проекта.' });
       }
       const revision = await prisma.chapterRevision.findFirst({
         where: {
+          ...(ownConflict ? { authorId: req.user!.id } : {}),
           id: req.params.revisionId,
           chapterId: req.params.chapterId,
           chapter: { projectId: req.params.projectId },

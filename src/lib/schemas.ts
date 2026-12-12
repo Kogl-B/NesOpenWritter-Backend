@@ -320,6 +320,8 @@ export const completeUploadSchema = z.object({
 // ----- Chapter content / revisions / mentions (Этап 4) ----------------------
 
 export const chapterContentSchema = z.object({
+  expectedContentVersion: z.string().regex(/^[a-f0-9]{32}$/).optional(),
+  expectedUpdatedAt: z.string().datetime().optional(),
   content: jsonObject,
   wordCount: z.number().int().min(0).optional(),
 });
