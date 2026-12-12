@@ -2,6 +2,7 @@ import { prisma } from "./prisma.js";
 import { captureError } from "./sentry.js";
 export const CLIENT_INVARIANT_CODES = new Set([
   "SYSTEM_LAYOUT_SAVE_FAILED",
+  "CHAPTER_PARAMETERS_MISMATCH",
   "WORLD_DOCUMENT_IDENTITY_INVALID",
   "REPORT_SEARCH_INDEX_INCOMPLETE",
   "BLACKLIST_QUERY_INVALID",
